@@ -1,0 +1,188 @@
+// 配置加载：config.json + 命令行参数 + 环境变量，命令行优先
+import path from 'node:path';
+import fsp from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+
+export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/** 默认媒体目录：项目下的 media/，开箱即用 */
+export const DEFAULT_MEDIA_DIR = path.join(PROJECT_ROOT, 'media');
+
+/** @typedef {{ name: string, path: string }} Root */
+/** @typedef {{ port: number, host: string, roots: Root[], usingDefaultMedia: boolean, dataDir: string, cacheDir: string, vaultDir: string, thumbWidth: number, probeConcurrency: number, thumbConcurrency: number, rescanMinutes: number, configPath: string|null }} Config */
+
+const DEFAULTS = {
+  port: 8080,
+  host: '0.0.0.0',
+  roots: /** @type {Root[]} */ ([]),
+  dataDir: '.data',
+  cacheDir: '.cache',
+  vaultDir: '.vault',
+  thumbWidth: 640,
+  probeConcurrency: 4,
+  thumbConcurrency: 2,
+  rescanMinutes: 15,
+};
+
+/**
+ * @param {string[]} [argv]
+ * @returns {Promise<Config>}
+ */
+export async function loadConfig(argv = process.argv.slice(2)) {
+  const cli = parseArgs(argv);
+  if (cli.help) {
+    printHelp();
+    process.exit(0);
+  }
+
+  const configPath = cli.config ? path.resolve(cli.config) : path.join(PROJECT_ROOT, 'config.json');
+  /** @type {Record<string, any>} */
+  let fileCfg = {};
+  let found = false;
+  try {
+    fileCfg = JSON.parse(await fsp.readFile(configPath, 'utf8'));
+    found = true;
+  } catch (err) {
+    const code = /** @type {NodeJS.ErrnoException} */ (err).code;
+    if (code !== 'ENOENT') {
+      throw new Error(`配置文件解析失败 ${configPath}\n  ${err instanceof Error ? err.message : err}\n  提示：JSON 不支持注释与尾随逗号，可参考 config.example.json`);
+    }
+  }
+
+  /** @type {Root[]} */
+  const rawRoots = [];
+  if (Array.isArray(fileCfg.roots)) {
+    for (const r of fileCfg.roots) {
+      if (typeof r === 'string') rawRoots.push({ name: path.basename(path.resolve(PROJECT_ROOT, r)), path: r });
+      else if (r && typeof r.path === 'string') rawRoots.push({ name: r.name || path.basename(r.path), path: r.path });
+    }
+  }
+  for (const p of cli.roots) rawRoots.push({ name: path.basename(path.resolve(PROJECT_ROOT, p)), path: p });
+
+  /** @type {Root[]} */
+  const roots = [];
+  const seen = new Set();
+  for (const r of rawRoots) {
+    const abs = path.resolve(PROJECT_ROOT, r.path);
+    const key = abs.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let stat = null;
+    try {
+      stat = await fsp.stat(abs);
+    } catch {
+      /* 下面统一告警 */
+    }
+    if (!stat || !stat.isDirectory()) {
+      console.warn(`⚠ 媒体库目录不存在，已跳过：${abs}`);
+      continue;
+    }
+    roots.push({ name: r.name, path: abs });
+  }
+
+  // 没配置任何目录（或者配的都不可用）就用默认的 media/
+  let usingDefaultMedia = false;
+  if (!roots.length) {
+    const made = await fsp.mkdir(DEFAULT_MEDIA_DIR, { recursive: true }).then(
+      () => true,
+      () => false,
+    );
+    if (made) {
+      roots.push({ name: 'media', path: DEFAULT_MEDIA_DIR });
+      usingDefaultMedia = true;
+    }
+  }
+
+  const port = Number(cli.port ?? process.env.PORT ?? fileCfg.port ?? DEFAULTS.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`端口无效：${cli.port ?? fileCfg.port}`);
+  }
+
+  return {
+    port,
+    host: cli.host ?? fileCfg.host ?? DEFAULTS.host,
+    roots,
+    usingDefaultMedia,
+    dataDir: path.resolve(PROJECT_ROOT, fileCfg.dataDir ?? DEFAULTS.dataDir),
+    cacheDir: path.resolve(PROJECT_ROOT, fileCfg.cacheDir ?? DEFAULTS.cacheDir),
+    vaultDir: path.resolve(PROJECT_ROOT, fileCfg.vaultDir ?? DEFAULTS.vaultDir),
+    thumbWidth: toPosInt(fileCfg.thumbWidth, DEFAULTS.thumbWidth),
+    probeConcurrency: toPosInt(fileCfg.probeConcurrency, DEFAULTS.probeConcurrency),
+    thumbConcurrency: toPosInt(fileCfg.thumbConcurrency, DEFAULTS.thumbConcurrency),
+    rescanMinutes: Number.isFinite(fileCfg.rescanMinutes) ? Math.max(0, Number(fileCfg.rescanMinutes)) : DEFAULTS.rescanMinutes,
+    configPath: found ? configPath : null,
+  };
+}
+
+/**
+ * @param {number|undefined} value
+ * @param {number} fallback
+ */
+function toPosInt(value, fallback) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+/**
+ * @param {string[]} argv
+ */
+function parseArgs(argv) {
+  /** @type {{ roots: string[], port?: string, host?: string, config?: string, help: boolean }} */
+  const out = { roots: [], help: false };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const eq = arg.indexOf('=');
+    const key = eq > 0 ? arg.slice(0, eq) : arg;
+    const inline = eq > 0 ? arg.slice(eq + 1) : undefined;
+    /** @param {string} name */
+    const value = (name) => {
+      if (inline !== undefined) return inline;
+      const next = argv[++i];
+      if (next === undefined) throw new Error(`参数 ${name} 缺少值`);
+      return next;
+    };
+    switch (key) {
+      case '--root':
+      case '-r':
+        out.roots.push(value(key));
+        break;
+      case '--port':
+      case '-p':
+        out.port = value(key);
+        break;
+      case '--host':
+        out.host = value(key);
+        break;
+      case '--config':
+      case '-c':
+        out.config = value(key);
+        break;
+      case '--help':
+      case '-h':
+        out.help = true;
+        break;
+      default:
+        throw new Error(`未知参数：${arg}（用 --help 查看用法）`);
+    }
+  }
+  return out;
+}
+
+function printHelp() {
+  console.log(`
+局域网视频播放器
+
+用法：
+  node server/index.mjs [选项]
+
+选项：
+  -r, --root <目录>     添加媒体库目录，可重复指定
+  -p, --port <端口>     监听端口（默认 8080，被占用时自动顺延）
+      --host <地址>     监听地址（默认 0.0.0.0，即局域网可访问）
+  -c, --config <文件>   指定配置文件（默认 ./config.json）
+  -h, --help            显示帮助
+
+示例：
+  node server/index.mjs --root "D:\\\\Movies" --root "E:\\\\TV" --port 9000
+`);
+}

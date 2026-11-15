@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>文件保险箱 · 局域网影院</title>
+<meta name="theme-color" content="#07080b">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="返回媒体库">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M7 4.6c0-.8.9-1.3 1.6-.9l10.2 6.4c.6.4.6 1.3 0 1.7L8.6 18.3c-.7.4-1.6-.1-1.6-.9z" fill="currentColor" stroke="none"/></svg>
+      </span>
+      局域网影院
+    </a>
+
+    <div class="vault-title hide-xs">
+      文件保险箱
+      <span class="pill pill--accent" id="vaultStat">—</span>
+    </div>
+
+    <div class="topbar-actions">
+      <a class="ghost-btn" href="/">返回媒体库</a>
+    </div>
+  </header>
+
+  <div class="notice">
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" style="flex:0 0 auto;margin-top:1px">
+      <path d="M12 4.5l8.6 15H3.4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+      <path d="M12 9.6v4.2M12 16.6v.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+    </svg>
+    <span>
+      这里就是往服务里<strong>添加视频</strong>的地方：导入的视频会立刻出现在首页、可以直接播放，
+      同时<strong>从原位置移走并隐藏</strong>（资源管理器默认看不见）。
+      保险箱没有登录密码 —— 同一局域网里能打开这个网址的人都能看到内容，家用 Wi-Fi 足够，公共网络请自行留意。
+    </span>
+  </div>
+
+  <div class="vault-layout">
+    <!-- 左：本地文件 -->
+    <section class="pane">
+      <div class="pane-head">
+        <h2>本地文件</h2>
+        <span class="muted" id="fsMeta">选择目录</span>
+      </div>
+
+      <div class="fs-drives" id="drives"></div>
+
+      <div class="fs-path">
+        <button class="mini-btn" id="upBtn" type="button" title="上一级">↑</button>
+        <div class="crumbs" id="crumbs"></div>
+      </div>
+
+      <div class="fs-list" id="fsList"></div>
+
+      <div class="pane-foot">
+        <label class="check"><input type="checkbox" id="selAll"> 全选</label>
+        <button class="btn btn--primary" id="importSel" type="button" disabled>导入选中</button>
+        <button class="btn" id="importAll" type="button" disabled>导入本目录全部</button>
+      </div>
+    </section>
+
+    <!-- 右：保险箱 -->
+    <section class="pane">
+      <div class="pane-head">
+        <h2>保险箱内容</h2>
+        <span class="muted" id="vaultMeta">—</span>
+      </div>
+      <div class="vault-grid" id="vaultList"></div>
+      <div class="state" id="vaultEmpty" hidden>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" style="width:32px;height:32px;opacity:.45">
+          <rect x="4" y="10" width="16" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+          <path d="M8 10V7.5a4 4 0 0 1 8 0V10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <h3>保险箱是空的</h3>
+        <p>从左边挑几个视频导入，或者把某个目录加入下面的"监视目录"，之后放进来的新视频会自动收纳。</p>
+      </div>
+    </section>
+  </div>
+
+  <!-- 监视目录 -->
+  <section class="watch-box">
+    <div class="pane-head">
+      <h2>监视目录（自动收纳）</h2>
+      <span class="muted">放进这些目录的新视频会被自动搬进保险箱</span>
+    </div>
+    <div class="watch-list" id="watchList"></div>
+    <div class="pane-foot" style="border-top:0;padding-top:4px;margin-top:0">
+      <label class="check"><input type="checkbox" id="watchRecursive"> 包含子目录</label>
+      <button class="btn" id="watchCurrent" type="button">把当前目录加入监视</button>
+      <button class="btn" id="collectNow" type="button">立即收纳一遍</button>
+      <span class="muted" id="collectNote" style="font-size:11.5px"></span>
+    </div>
+  </section>
+</div>
+
+<div class="player-modal" id="playerModal" hidden>
+  <div style="width:min(1200px,100%)">
+    <div class="pm-head">
+      <h3 id="pmTitle">—</h3>
+      <a class="ghost-btn" id="pmDownload" href="#" download>下载</a>
+      <button class="ghost-btn" id="pmClose" type="button">关闭</button>
+    </div>
+    <video id="pmVideo" controls playsinline preload="metadata"></video>
+  </div>
+</div>
+
+<div class="toast-stack" id="toasts"></div>
+
+<script type="module" src="/assets/vault.js"></script>
+</body>
+</html>

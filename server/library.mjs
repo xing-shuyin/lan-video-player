@@ -1,0 +1,473 @@
+// 媒体库：递归扫描 + 元数据缓存 + 字幕配对 + 稳定 ID
+import path from 'node:path';
+import fsp from 'node:fs/promises';
+import { sha1, Pool } from './util.mjs';
+import { probe } from './ffmpeg.mjs';
+import { parseEntry } from './title.mjs';
+import { inferLanguage, SUB_EXTS } from './subtitles.mjs';
+import { playbackHint } from './thumbs.mjs';
+
+/**
+ * 媒体条目的稳定 ID：只由绝对路径决定
+ * @param {string} absPath
+ */
+export function idForPath(absPath) {
+  return sha1(absPath.toLowerCase()).slice(0, 16);
+}
+
+export const VIDEO_EXTS = new Set([
+  '.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi', '.ts', '.m2ts', '.flv',
+  '.wmv', '.mpg', '.mpeg', '.ogv', '.3gp', '.rmvb', '.asf', '.vob',
+]);
+
+/** 不进入的目录名（系统/工具噪音） */
+const SKIP_DIRS = new Set([
+  'node_modules', '.git', '.svn', '$RECYCLE.BIN', 'System Volume Information',
+  '@eaDir', '#recycle', '.Trash', '.Trashes', 'lost+found', 'Thumbs.db',
+]);
+
+/**
+ * @typedef {object} SubFile
+ * @property {string} absPath
+ * @property {string} label
+ * @property {string} lang
+ * @property {string} ext
+ */
+
+/**
+ * @typedef {object} MediaItem
+ * @property {string} id
+ * @property {string} title
+ * @property {number|null} year
+ * @property {number|null} season
+ * @property {number|null} episode
+ * @property {string} rel 相对路径（用于显示/搜索）
+ * @property {string} root 媒体库名称
+ * @property {string} folder 相对目录
+ * @property {string} absPath
+ * @property {string} name 文件名
+ * @property {string} ext
+ * @property {number} size
+ * @property {number} mtime
+ * @property {number} duration
+ * @property {number} width
+ * @property {number} height
+ * @property {string} vcodec
+ * @property {string} acodec
+ * @property {number} fps
+ * @property {'ok'|'maybe'|'no'} playback
+ * @property {'library'|'vault'|'clip'} source 来自扫描目录、保险箱还是剪辑
+ * @property {SubFile[]} subs
+ */
+
+/** @typedef {{ size: number, mtime: number, duration: number, width: number, height: number, vcodec: string, acodec: string, fps?: number }} MetaEntry */
+
+export class Library {
+  /** @type {Array<{name:string,path:string}>} */
+  #roots;
+  /** @type {string} */
+  #metaFile;
+  /** @type {number} */
+  #probeConcurrency;
+  /** @type {() => Array<{id: string, absPath: string, name: string, ext: string, size: number, mtime: number}>} */
+  #vaultProvider;
+
+  /** @type {MediaItem[]} */
+  items = [];
+  /** @type {Map<string, MediaItem>} */
+  #byId = new Map();
+  /** @type {Map<string, MetaEntry>} */
+  #meta = new Map();
+
+  /** @type {{ scanning: boolean, done: number, total: number, updatedAt: number, error: string|null }} */
+  status = { scanning: false, done: 0, total: 0, updatedAt: 0, error: null };
+
+  /** @type {Promise<void>|null} */
+  #running = null;
+
+  /**
+   * @param {{ roots: Array<{name:string,path:string}>, dataDir: string, probeConcurrency?: number, vaultProvider?: () => Array<{id: string, absPath: string, name: string, ext: string, size: number, mtime: number}> }} config
+   */
+  constructor(config) {
+    this.#roots = config.roots;
+    this.#metaFile = path.join(config.dataDir, 'meta.json');
+    this.#probeConcurrency = config.probeConcurrency ?? 4;
+    // 保险箱里的视频也算媒体库的一部分：导入完就能在首页看到、能直接播
+    this.#vaultProvider = config.vaultProvider ?? (() => []);
+  }
+
+  /** @param {string} id */
+  /**
+   * @param {string} id
+   * @returns {MediaItem|null}
+   */
+  get(id) {
+    return this.#byId.get(id) ?? null;
+  }
+
+  /**
+   * 按路径顺序取相邻条目，用于"上一集/下一集"
+   * @param {string} id
+   */
+  neighbours(id) {
+    const idx = this.items.findIndex((x) => x.id === id);
+    if (idx < 0) return { prev: null, next: null };
+    return {
+      prev: this.items[idx - 1] ?? null,
+      next: this.items[idx + 1] ?? null,
+    };
+  }
+
+  /** 启动一次扫描（并发调用会复用同一次） */
+  startScan() {
+    if (this.#running) return this.#running;
+    this.#running = this.#scan()
+      .catch((err) => {
+        this.status.error = err instanceof Error ? err.message : String(err);
+        console.error('[library] 扫描失败:', this.status.error);
+      })
+      .finally(() => {
+        this.status.scanning = false;
+        this.#running = null;
+      });
+    return this.#running;
+  }
+
+  async #loadMeta() {
+    try {
+      /** @type {Record<string, MetaEntry>} */
+      const data = JSON.parse(await fsp.readFile(this.#metaFile, 'utf8'));
+      for (const [k, v] of Object.entries(data)) this.#meta.set(k, v);
+    } catch {
+      /* 无缓存 */
+    }
+  }
+
+  async #saveMeta() {
+    try {
+      await fsp.mkdir(path.dirname(this.#metaFile), { recursive: true });
+      /** @type {Record<string, MetaEntry>} */
+      const obj = {};
+      for (const [k, v] of this.#meta) obj[k] = v;
+      const tmp = `${this.#metaFile}.tmp`;
+      await fsp.writeFile(tmp, JSON.stringify(obj), 'utf8');
+      await fsp.rename(tmp, this.#metaFile);
+    } catch (err) {
+      console.warn('[library] 元数据缓存写入失败:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  async #scan() {
+    const started = Date.now();
+    this.status = { scanning: true, done: 0, total: 0, updatedAt: this.status.updatedAt, error: null };
+
+    await this.#loadMeta();
+    sidecarCache.clear();
+    videoCountByDir.clear();
+
+    /** @type {Array<{absPath:string, relParts:string[], root:string, name:string, ext:string, source?: 'library'|'vault', fixedId?: string}>} */
+    const found = [];
+    /** @type {Set<string>} 防止软链接成环 */
+    const visited = new Set();
+
+    for (const root of this.#roots) {
+      await walk(root.path, root.name, [], found, visited);
+    }
+
+    // 保险箱里的条目直接并入索引（带上它们自己的 id，避免和扫描到的文件重复）
+    for (const v of this.#vaultProvider()) {
+      found.push({
+        absPath: v.absPath,
+        relParts: [v.name],
+        root: '保险箱',
+        name: v.name,
+        ext: v.ext,
+        source: 'vault',
+        fixedId: v.id,
+      });
+    }
+
+    // 去重：同一物理文件被多个媒体库覆盖时只保留第一次出现
+    /** @type {Map<string, typeof found[number]>} */
+    const unique = new Map();
+    for (const f of found) {
+      const key = f.absPath.toLowerCase();
+      if (!unique.has(key)) unique.set(key, f);
+    }
+    const entries = [...unique.values()];
+
+    this.status.total = entries.length;
+    const pool = new Pool(this.#probeConcurrency);
+    /** @type {MediaItem[]} */
+    const items = [];
+    /** @type {Set<string>} */
+    const seenMetaKeys = new Set();
+
+    await Promise.all(
+      entries.map((entry) =>
+        pool.run(async () => {
+          const item = await this.#buildItem(entry, seenMetaKeys);
+          if (item) items.push(item);
+          this.status.done++;
+          if (this.status.done % 100 === 0) {
+            console.log(`[library] 已处理 ${this.status.done}/${this.status.total}`);
+          }
+        }),
+      ),
+    );
+
+    // 按路径自然序排列（同目录内的剧集天然相邻）
+    items.sort((a, b) => cmp(a.rel, b.rel));
+
+    // 重建索引；裁剪已不存在的缓存项
+    for (const key of [...this.#meta.keys()]) {
+      if (!seenMetaKeys.has(key)) this.#meta.delete(key);
+    }
+
+    this.items = items;
+    this.#byId = new Map(items.map((i) => [i.id, i]));
+    this.status.updatedAt = Date.now();
+    this.status.scanning = false;
+
+    await this.#saveMeta();
+    console.log(
+      `[library] 扫描完成：${items.length} 个视频，用时 ${((Date.now() - started) / 1000).toFixed(1)}s`,
+    );
+  }
+
+  /**
+   * @param {{absPath:string, relParts:string[], root:string, name:string, ext:string, source?: 'library'|'vault', fixedId?: string}} entry
+   * @param {Set<string>} seenMetaKeys
+   * @returns {Promise<MediaItem|null>}
+   */
+  async #buildItem(entry, seenMetaKeys) {
+    /** @type {import('node:fs').Stats} */
+    let stat;
+    try {
+      stat = await fsp.stat(entry.absPath);
+    } catch {
+      return null;
+    }
+
+    const rel = entry.relParts.join('/');
+    // ID 只由绝对路径决定：改媒体库名字、调整 roots 顺序都不会让进度/封面缓存失效
+    // 保险箱条目自带 id（保险箱页面用它做还原/删除），直接沿用
+    const id = entry.fixedId ?? idForPath(entry.absPath);
+    const metaKey = entry.absPath.toLowerCase();
+    seenMetaKeys.add(metaKey);
+
+    /** @type {MetaEntry} */
+    let meta = { size: stat.size, mtime: Math.floor(stat.mtimeMs), duration: 0, width: 0, height: 0, vcodec: '', acodec: '', fps: 0 };
+    const cached = this.#meta.get(metaKey);
+    if (cached && cached.size === stat.size && cached.mtime === Math.floor(stat.mtimeMs)) {
+      meta = cached;
+    } else {
+      try {
+        const probed = await probe(entry.absPath);
+        meta = {
+          size: stat.size,
+          mtime: Math.floor(stat.mtimeMs),
+          duration: probed.duration,
+          width: probed.width,
+          height: probed.height,
+          vcodec: probed.vcodec,
+          acodec: probed.acodec,
+          fps: probed.fps,
+        };
+      } catch {
+        // 探测失败（损坏文件/编码怪）时仍要出现在列表里，只是没有时长
+        meta = { ...meta, duration: 0 };
+      }
+      this.#meta.set(metaKey, meta);
+    }
+
+    const base = entry.name.replace(/\.[^.]+$/, '');
+    const parsed = parseEntry([...entry.relParts.slice(0, -1), entry.name]);
+    const subCandidates = collectSubs(entry.absPath, entry.name);
+
+    /** @type {Map<string, number>} */
+    const labelCount = new Map();
+    const subs = subCandidates.map((abs) => {
+      const subBase = path.basename(abs).replace(/\.[^.]+$/, '');
+      const { label, lang } = inferLanguage(subBase, base);
+      const n = (labelCount.get(label) ?? 0) + 1;
+      labelCount.set(label, n);
+      return {
+        absPath: abs,
+        label: n > 1 ? `${label} ${n}` : label,
+        lang,
+        ext: path.extname(abs).toLowerCase(),
+      };
+    });
+
+    return {
+      id,
+      title: parsed.title,
+      year: parsed.year,
+      season: parsed.season,
+      episode: parsed.episode,
+      rel,
+      root: entry.root,
+      folder: entry.relParts.slice(0, -1).join('/'),
+      absPath: entry.absPath,
+      name: entry.name,
+      ext: entry.ext,
+      size: stat.size,
+      mtime: Math.floor(stat.mtimeMs),
+      duration: meta.duration,
+      width: meta.width,
+      height: meta.height,
+      fps: meta.fps ?? 0,
+      vcodec: meta.vcodec,
+      acodec: meta.acodec,
+      playback: playbackHint(entry.ext, meta.vcodec, meta.acodec),
+      source: entry.source ?? 'library',
+      subs,
+    };
+  }
+}
+
+/**
+ * 收集某个视频的外挂字幕
+ * @param {string} videoPath
+ * @param {string} videoName
+ * @returns {string[]} 绝对路径数组
+ */
+function collectSubs(videoPath, videoName) {
+  const dir = path.dirname(videoPath);
+  const videoBase = videoName.replace(/\.[^.]+$/, '').toLowerCase();
+  return matchSubs(dir, videoBase);
+}
+
+/** @type {Map<string, Array<{abs:string, base:string}>>} */
+const sidecarCache = new Map();
+
+/**
+ * 把目录里的字幕文件挂到视频上：
+ * 1) 文件名前缀匹配（Movie.mkv ← Movie.chs.srt）
+ * 2) 目录里只有一个视频时，剩余字幕全部归它
+ * @param {string} dir
+ * @param {string} videoBase
+ * @returns {string[]}
+ */
+function matchSubs(dir, videoBase) {
+  const entries = sidecarCache.get(dir) ?? [];
+  const videoCore = coreName(videoBase);
+  /** @type {string[]} */
+  const matched = [];
+  /** @type {string[]} */
+  const rest = [];
+  for (const sub of entries) {
+    const suffix = sub.base.slice(videoBase.length);
+    const prefixHit = sub.base === videoBase
+      || (sub.base.startsWith(videoBase) && /^[.\s_\-]/.test(suffix));
+    // 站点水印会让视频名带上 [电影天堂-www.xxx.com] 之类的前缀，用清洗后的名字再比一次
+    const core = coreName(sub.base);
+    const coreHit = core === videoCore
+      || (videoCore.length > 1 && core.startsWith(videoCore) && /^[.\s_\-]/.test(core.slice(videoCore.length)));
+    if (prefixHit || coreHit) matched.push(sub.abs);
+    else rest.push(sub.abs);
+  }
+  if (!matched.length && videoCountByDir.get(dir) === 1 && rest.length) return rest.sort();
+  return matched.sort();
+}
+
+/**
+ * 去掉方括号分组与站点链接后的"核心名"，用于字幕配对
+ * @param {string} base 已转小写的不含扩展名文件名
+ */
+function coreName(base) {
+  return base
+    .replace(/\[[^\]]*\]|【[^】]*】/g, ' ')
+    .replace(/(?:www\.[\w-]+(?:\.[\w-]+)+)|(?:https?:\/\/\S+)/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** @type {Map<string, number>} */
+const videoCountByDir = new Map();
+
+/**
+ * 递归遍历目录
+ * @param {string} dir
+ * @param {string} rootName
+ * @param {string[]} relParts
+ * @param {Array<{absPath:string, relParts:string[], root:string, name:string, ext:string}>} out
+ * @param {Set<string>} visited
+ */
+async function walk(dir, rootName, relParts, out, visited) {
+  let real;
+  try {
+    real = await fsp.realpath(dir);
+  } catch {
+    return;
+  }
+  if (visited.has(real)) return;
+  visited.add(real);
+
+  /** @type {import('node:fs').Dirent[]} */
+  let entries;
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  /** @type {Array<{abs:string, base:string}>} */
+  const subs = [];
+  /** @type {string[]} */
+  const subDirs = [];
+  let videoCount = 0;
+
+  for (const e of entries) {
+    if (e.name.startsWith('.')) continue;
+    const abs = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (SKIP_DIRS.has(e.name)) continue;
+      subDirs.push(e.name);
+      continue;
+    }
+    if (!e.isFile() && !e.isSymbolicLink()) continue;
+    const ext = path.extname(e.name).toLowerCase();
+    if (VIDEO_EXTS.has(ext)) {
+      videoCount++;
+      out.push({ absPath: abs, relParts: [...relParts, e.name], root: rootName, name: e.name, ext });
+    } else if (SUB_EXTS.has(ext)) {
+      subs.push({ abs, base: e.name.replace(/\.[^.]+$/, '').toLowerCase() });
+    }
+  }
+
+  sidecarCache.set(dir, subs);
+  videoCountByDir.set(dir, videoCount);
+
+  for (const name of subDirs) {
+    await walk(path.join(dir, name), rootName, [...relParts, name], out, visited);
+  }
+}
+
+/**
+ * 不依赖 localeCompare 的自然序比较：数字按数值比较
+ * @param {string} a
+ * @param {string} b
+ */
+function cmp(a, b) {
+  const ax = a.toLowerCase();
+  const bx = b.toLowerCase();
+  if (ax === bx) return 0;
+  const re = /(\d+)|(\D+)/g;
+  const pa = ax.match(re) ?? [];
+  const pb = bx.match(re) ?? [];
+  for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
+    const x = pa[i];
+    const y = pb[i];
+    const nx = /^\d+$/.test(x);
+    const ny = /^\d+$/.test(y);
+    if (nx && ny) {
+      const d = Number(x) - Number(y);
+      if (d !== 0) return d;
+    } else if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return pa.length - pb.length;
+}

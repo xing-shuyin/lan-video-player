@@ -1,0 +1,18 @@
+{
+  "port": 8080,
+  "host": "0.0.0.0",
+  "roots": [
+    {
+      "name": "电影",
+      "path": "D:\\Movies"
+    },
+    {
+      "name": "剧集",
+      "path": "E:\\Media\\TV"
+    }
+  ],
+  "thumbWidth": 640,
+  "probeConcurrency": 4,
+  "thumbConcurrency": 2,
+  "vaultDir": ".vault"
+}

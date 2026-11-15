@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>播放中 · 局域网影院</title>
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="player">
+<div class="stage" id="stage">
+  <video id="video" playsinline preload="metadata"></video>
+
+  <div class="scrim scrim--top"></div>
+  <div class="scrim scrim--bottom"></div>
+
+  <div class="titlebar">
+    <a class="back-btn" href="/" title="返回列表 (Esc)" data-icon="arrow-left"></a>
+    <div class="titlebar-text">
+      <h1 id="vtitle">加载中…</h1>
+      <p id="vmeta"></p>
+    </div>
+    <div class="menu-anchor titlebar-more">
+      <button class="back-btn" id="moreBtn" type="button" title="更多操作" data-icon="more" aria-label="更多操作"></button>
+      <div class="menu" id="moreMenu" role="menu" hidden>
+        <button class="menu-item" id="renameBtn" type="button" role="menuitem" data-icon="pencil"><span>重命名</span></button>
+        <button class="menu-item menu-item--danger" id="deleteBtn" type="button" role="menuitem" data-icon="trash"><span>删除</span></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="center">
+    <div class="spinner"></div>
+    <button class="big-play" id="bigPlay" type="button" title="播放" data-icon="play" aria-label="播放"></button>
+  </div>
+
+  <div class="controls" id="controls">
+    <div class="seek" id="seek" role="slider" tabindex="0" aria-label="播放进度"
+         aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div class="seek-track">
+        <div class="seek-buffer" id="seekBuffer"></div>
+        <div class="seek-played" id="seekPlayed"></div>
+      </div>
+      <div class="seek-handle" id="seekHandle"></div>
+      <div class="preview" id="preview">
+        <img id="previewImg" alt="">
+        <span class="preview-time tnum" id="previewTime">0:00</span>
+      </div>
+    </div>
+
+    <div class="ctrl-row">
+      <button class="ctrl-btn" id="playBtn" type="button" title="播放 / 暂停（空格）" data-icon="play" aria-label="播放"></button>
+      <button class="ctrl-btn" id="prevBtn" type="button" title="上一个视频" data-icon="prev" aria-label="上一个"></button>
+      <button class="ctrl-btn" id="nextBtn" type="button" title="下一个视频" data-icon="next" aria-label="下一个"></button>
+      <button class="ctrl-btn" id="modeBtn" type="button" title="播放模式" data-icon="list" aria-label="播放模式"></button>
+      <span class="timecode"><b id="curTime">0:00</b> <span class="muted">/</span> <span id="durTime">0:00</span></span>
+      <div class="spacer"></div>
+
+      <div class="volume">
+        <button class="ctrl-btn" id="muteBtn" type="button" title="静音（M）" data-icon="volume" aria-label="静音"></button>
+        <input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="音量">
+      </div>
+
+      <div class="menu-anchor">
+        <button class="ctrl-btn" id="qualityBtn" type="button" title="画质 / 转码" data-icon="quality" aria-label="画质" hidden></button>
+        <div class="menu" id="qualityMenu" role="menu" hidden></div>
+      </div>
+
+      <div class="menu-anchor">
+        <button class="ctrl-btn" id="ccBtn" type="button" title="字幕（C）" data-icon="cc" aria-label="字幕"></button>
+        <div class="menu" id="ccMenu" role="menu" hidden></div>
+      </div>
+
+      <div class="menu-anchor">
+        <button class="ctrl-btn" id="speedBtn" type="button" title="播放速度" data-icon="speed" aria-label="播放速度"></button>
+        <div class="menu" id="speedMenu" role="menu" hidden></div>
+      </div>
+
+      <button class="ctrl-btn" id="clipBtn" type="button" title="剪辑（[ 入点 / ] 出点）" data-icon="scissors" aria-label="剪辑"></button>
+      <button class="ctrl-btn" id="pipBtn" type="button" title="画中画" data-icon="pip" aria-label="画中画"></button>
+      <button class="ctrl-btn" id="fsBtn" type="button" title="全屏（F）" data-icon="fullscreen" aria-label="全屏"></button>
+    </div>
+  </div>
+
+  <div class="subtitles" id="subtitles" aria-live="polite"></div>
+
+  <div class="toast-stack" id="toasts"></div>
+
+  <div class="ends" id="ends" hidden>
+    <div class="ends-card">
+      <h3 id="endsTitle">播放结束</h3>
+      <p id="endsText"></p>
+      <div class="ends-actions">
+        <button class="btn" id="endsReplay" type="button" data-icon="replay">重播</button>
+        <a class="btn btn--primary" id="endsNext" href="#" hidden>下一集</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="error-panel" id="error" hidden>
+    <div class="error-card">
+      <div class="icon-lg" data-icon="alert"></div>
+      <h3>这个文件播不了</h3>
+      <p id="errText"></p>
+      <code class="filepath" id="errPath"></code>
+      <div class="error-actions">
+        <button class="btn" id="errRetry" type="button">重试</button>
+        <a class="btn" id="errDownload" href="#">下载到本机</a>
+        <a class="btn btn--primary" href="/">返回列表</a>
+      </div>
+    </div>
+  </div>
+
+  <aside class="clip-panel" id="clipPanel" hidden aria-label="剪辑面板">
+    <header class="clip-head">
+      <input class="clip-title" id="clipTitle" type="text" maxlength="60" aria-label="剪辑标题" spellcheck="false">
+      <button class="clip-x" id="clipClose" type="button" data-icon="close" aria-label="关闭剪辑面板"></button>
+    </header>
+
+    <div class="clip-marks">
+      <button class="clip-chip" id="clipA" type="button"><b>A</b><span>设入点</span></button>
+      <button class="clip-chip" id="clipB" type="button"><b>B</b><span>设出点</span></button>
+    </div>
+    <p class="clip-range" id="clipRange">播到想要的位置，按「设入点」或键盘 [</p>
+    <button class="btn btn--primary clip-add" id="clipAdd" type="button" disabled>加入剪辑</button>
+
+    <ol class="clip-list" id="clipList"></ol>
+
+    <footer class="clip-foot">
+      <span class="clip-total" id="clipTotal">还没有片段</span>
+      <a class="btn clip-play" id="clipPlay" href="#" aria-disabled="true">播放剪辑</a>
+    </footer>
+    <button class="clip-del" id="clipDelete" type="button">删除这条剪辑</button>
+  </aside>
+
+  <dialog class="sheet" id="sheet">
+    <form method="dialog" class="sheet-form" id="sheetForm">
+      <h3 id="sheetTitle">重命名</h3>
+      <p class="sheet-note" id="sheetNote" hidden></p>
+      <input class="sheet-input" id="sheetInput" type="text" maxlength="80" autocomplete="off" spellcheck="false">
+      <div class="sheet-actions">
+        <button class="btn" id="sheetCancel" type="button">取消</button>
+        <button class="btn btn--primary" id="sheetOk" type="button">确定</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="player-loading" id="loading"><span class="spinner"></span><span id="loadingText">正在读取视频信息…</span></div>
+</div>
+
+<script type="module" src="/assets/watch.js"></script>
+</body>
+</html>

@@ -1,0 +1,1782 @@
+// 播放页：自定义控制条、进度记忆、外挂字幕、拖动预览、结束页
+/** @typedef {import('./types.js').Item} Item */
+/** @typedef {import('./types.js').ItemResponse} ItemResponse */
+
+import { icon, esc, fmtTime, fmtSize, epLabel, resolutionLabel, getJSON, postJSON, requestJSON, store } from './common.js';
+import { createClipPanel } from './clip.js';
+
+/**
+ * @param {string} id
+ * @returns {HTMLElement}
+ */
+const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
+
+const stage = $('stage');
+const video = /** @type {HTMLVideoElement} */ ($('video'));
+const seek = $('seek');
+const seekPlayed = $('seekPlayed');
+const seekBuffer = $('seekBuffer');
+const seekHandle = $('seekHandle');
+const preview = $('preview');
+const previewImg = /** @type {HTMLImageElement} */ ($('previewImg'));
+const previewTime = $('previewTime');
+const curTime = $('curTime');
+const durTime = $('durTime');
+const playBtn = $('playBtn');
+const prevBtn = /** @type {HTMLButtonElement} */ ($('prevBtn'));
+const nextBtn = /** @type {HTMLButtonElement} */ ($('nextBtn'));
+const muteBtn = $('muteBtn');
+const volumeInput = /** @type {HTMLInputElement} */ ($('volume'));
+const ccBtn = /** @type {HTMLButtonElement} */ ($('ccBtn'));
+const ccMenu = $('ccMenu');
+const speedBtn = $('speedBtn');
+const speedMenu = $('speedMenu');
+const pipBtn = $('pipBtn');
+const fsBtn = $('fsBtn');
+const vtitle = $('vtitle');
+const vmeta = $('vmeta');
+const toasts = $('toasts');
+const ends = $('ends');
+const endsTitle = $('endsTitle');
+const endsText = $('endsText');
+const endsReplay = $('endsReplay');
+const endsNext = /** @type {HTMLAnchorElement} */ ($('endsNext'));
+const errorPanel = $('error');
+const errText = $('errText');
+const errPath = $('errPath');
+const errRetry = $('errRetry');
+const errDownload = /** @type {HTMLAnchorElement} */ ($('errDownload'));
+const loading = $('loading');
+const bigPlay = $('bigPlay');
+const qualityBtn = /** @type {HTMLButtonElement} */ ($('qualityBtn'));
+const qualityMenu = $('qualityMenu');
+const loadingText = $('loadingText');
+const subtitlesEl = $('subtitles');
+const moreBtn = $('moreBtn');
+const moreMenu = $('moreMenu');
+const modeBtn = $('modeBtn');
+const sheet = /** @type {HTMLDialogElement} */ ($('sheet'));
+const sheetTitle = $('sheetTitle');
+const sheetNote = $('sheetNote');
+const sheetInput = /** @type {HTMLInputElement} */ ($('sheetInput'));
+const sheetOk = /** @type {HTMLButtonElement} */ ($('sheetOk'));
+
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+const SAVE_INTERVAL = 5000;
+const IDLE_MS = 2600;
+
+const itemId = (() => {
+  const segs = location.pathname.split('/').filter(Boolean);
+  if (segs[0] === 'watch' && segs[1]) return decodeURIComponent(segs[1]);
+  return new URLSearchParams(location.search).get('id') ?? '';
+})();
+
+const clipPanel = createClipPanel({
+  getTime: () => uiPosition(),
+  itemId: () => state.item?.id ?? '',
+  toast: (message) => toast(message),
+  ask: (opts) => askSheet(opts),
+});
+
+const state = {
+  /** @type {Item|null} */ item: null,
+  /** @type {Item|null} */ prev: null,
+  /** @type {Item|null} */ next: null,
+  subIndex: -1,
+  subOffset: 0,
+  /** @type {'sm'|'md'|'lg'} */ subSize: /** @type {any} */ (store.get('subSize', 'md')),
+  dragging: false,
+  pendingSeek: 0,
+  lastSaved: -1,
+  previewSecond: -1,
+  previewEnabled: true,
+  /** @type {HTMLTrackElement|null} */ trackEl: null,
+  /** @type {number|undefined} */ rafId: undefined,
+  /** @type {number|undefined} */ idleTimer: undefined,
+  /** @type {number|undefined} */ frameWatch: undefined,
+  /** @type {number|undefined} */ autoNextTimer: undefined,
+  countdown: 0,
+  /** @type {number|undefined} */ durationFixTimer: undefined,
+  hinted: false,
+
+  // ── 转码相关 ──
+  /** @type {{available: boolean, encoder: string|null, hardware: boolean, qualities: Array<{value: string, label: string}>}|null} */
+  caps: null,
+  /** @type {'native'|'hls'} */
+  mode: 'native',
+  /** @type {any} */
+  hls: null,
+  /** @type {{sid: string, playlist: string, start: number, mode: string, quality: string, encoder: string, hardware: boolean}|null} */
+  session: null,
+  /** HLS 时间轴原点：转码后的 video.currentTime=0 对应源文件的第几秒 */
+  baseTime: 0,
+  quality: 'auto',
+  /** 下一次就绪后要落的播放位置（展示时间轴） */
+  /** @type {number|null} */
+  pendingLanding: null,
+  hlsToken: 0,
+  hlsRetries: 0,
+  autoPlay: false,
+  /** 剪辑还在服务端准备时的重试次数 */
+  clipRetries: 0,
+  /** @type {'list'|'repeat-all'|'repeat-one'|'shuffle'} */
+  playMode: 'list',
+  /** @type {Item[]|null} 媒体库顺序，播放模式靠它找"下一个" */
+  queue: null,
+};
+
+/** 播放模式：顺序 → 列表循环 → 单曲循环 → 随机 */
+const PLAY_MODES = /** @type {const} */ ([
+  { key: 'list', icon: 'list', label: '顺序播放' },
+  { key: 'repeat-all', icon: 'repeat', label: '列表循环' },
+  { key: 'repeat-one', icon: 'repeat-one', label: '单曲循环' },
+  { key: 'shuffle', icon: 'shuffle', label: '随机播放' },
+]);
+
+/* ────────────────────────────── 启动 ────────────────────────────── */
+
+void boot();
+
+async function boot() {
+  for (const node of document.querySelectorAll('[data-icon]')) {
+    setIcon(node, node.getAttribute('data-icon') ?? 'play');
+  }
+  bindGlobalEvents();
+
+  if (!itemId) {
+    return fail('地址里缺少视频 ID', '请从列表页重新打开一个视频。');
+  }
+
+  let data;
+  try {
+    data = /** @type {ItemResponse} */ (await getJSON(`/api/item/${encodeURIComponent(itemId)}`));
+  } catch (err) {
+    return fail('找不到这个视频', `可能是媒体库已更新，或文件被移动。${err instanceof Error ? `（${err.message}）` : ''}`);
+  }
+
+  state.item = data.item;
+  clipPanel.resetMarks();
+  state.prev = data.prev;
+  state.next = data.next;
+  state.caps = data.transcode ?? null;
+
+  applyMeta();
+  applyStoredSettings();
+  applyPlayMode();
+  renderQualityMenu();
+  void loadQueue();
+
+  // 容器/音频/编码铁定解不了的，直接走转码，省一次失败的加载
+  if (shouldTranscodeFirst()) {
+    const target = resumeTarget();
+    if (target > 5) toast(`已从 ${fmtTime(target)} 继续播放`);
+    void startTranscode({ start: target, seekTo: target, play: true, reason: 'auto' }).catch((err) => {
+      toast(`转码启动失败，尝试直接播放：${err instanceof Error ? err.message : err}`);
+      startPlayback();
+    });
+  } else {
+    startPlayback();
+  }
+  setupSubtitles();
+
+  updateNavButtons();
+
+  loading.hidden = true;
+  showFirstHint();
+}
+
+function applyMeta() {
+  const item = state.item;
+  if (!item) return;
+  const ep = epLabel(item.season, item.episode);
+  const shown = ep ? `${item.title} · ${ep}` : item.title;
+  vtitle.textContent = shown;
+  document.title = `${shown} · 局域网影院`;
+
+  renderMeta();
+  errPath.textContent = item.rel ?? item.name ?? '';
+  errDownload.href = `/media/${item.id}?dl=1`;
+}
+
+/** 标题下方的信息行（转码时会实时变化，所以单独抽出来） */
+function renderMeta() {
+  const item = state.item;
+  if (!item) return;
+
+  /** @type {string[]} */
+  const bits = [];
+  if (item.source === 'clip') bits.push('剪辑');
+  if (state.mode === 'hls') bits.push(`转码 ${qualityLabel(state.quality)}`);
+  if (item.year) bits.push(String(item.year));
+  const res = resolutionLabel(item.width ?? 0, item.height ?? 0);
+  if (res) bits.push(res);
+  if (item.size) bits.push(fmtSize(item.size));
+  if (item.vcodec) bits.push(item.vcodec.toUpperCase());
+  const subCount = item.subs?.length ?? 0;
+  if (subCount) bits.push(`${subCount} 条外挂字幕`);
+  if (item.playback !== 'ok' && state.mode === 'native') bits.push('编码兼容性未知');
+  vmeta.textContent = bits.join(' · ');
+}
+
+/** @param {string} value */
+function qualityLabel(value) {
+  const found = state.caps?.qualities.find((q) => q.value === value);
+  return found ? found.label : value;
+}
+
+function applyStoredSettings() {
+  const vol = Number(store.get('volume', 1));
+  video.volume = Number.isFinite(vol) ? Math.max(0, Math.min(1, vol)) : 1;
+  volumeInput.value = String(video.volume);
+
+  const speed = Number(store.get('speed', 1));
+  video.playbackRate = SPEEDS.includes(speed) ? speed : 1;
+
+  applyCueSize(/** @type {'sm'|'md'|'lg'} */ (['sm', 'md', 'lg'].includes(String(state.subSize)) ? state.subSize : 'md'));
+  updateVolumeIcon();
+  updateSpeedButton();
+  renderSpeedMenu();
+}
+
+function startPlayback() {
+  const item = state.item;
+  if (!item) return;
+  state.mode = 'native';
+  state.baseTime = 0;
+  video.src = `/media/${item.id}`;
+  video.load();
+
+  video.addEventListener('loadedmetadata', onMetadata, { once: true });
+}
+
+/** 该从哪儿接着看（秒） */
+function resumeTarget() {
+  const saved = state.item?.progress;
+  if (!saved || saved.finished) return 0;
+  return saved.position > 5 ? saved.position : 0;
+}
+
+function onMetadata() {
+  hideLoading();
+  updateProgressUI();
+
+  const pending = state.pendingLanding;
+  state.pendingLanding = null;
+  if (pending != null) {
+    if (Number.isFinite(video.duration)) video.currentTime = Math.min(pending, Math.max(0, video.duration - 0.2));
+  } else {
+    const saved = state.item?.progress;
+    const target = resumeTarget();
+    if (target > 1 && Number.isFinite(video.duration)) {
+      const at = Math.min(target, Math.max(0, video.duration - 3));
+      video.currentTime = at;
+      toast(`已从 ${fmtTime(at)} 继续播放`);
+    } else if (saved?.finished) {
+      video.currentTime = 0;
+    }
+  }
+
+  // 个别 MKV 的时长会被读成 Infinity：跳一次极大值逼浏览器算出真实时长，再回到原位
+  if (video.duration === Infinity) {
+    const resumeAt = video.currentTime;
+    try {
+      video.currentTime = 1e7;
+      const restore = () => {
+        if (!Number.isFinite(video.duration)) return;
+        video.removeEventListener('durationchange', restore);
+        video.currentTime = resumeAt;
+      };
+      video.addEventListener('durationchange', restore);
+      state.durationFixTimer = window.setTimeout(() => video.removeEventListener('durationchange', restore), 3000);
+    } catch {
+      /* 浏览器可能直接抛错，忽略 */
+    }
+  }
+
+  renderMeta();
+  // 字幕必须在 video 有 src 之后挂，否则 Chrome 会丢掉 cues
+  if (state.subIndex >= 0) applySubtitle();
+
+  // 切回原文件时如果之前在播，就接着播（否则看门狗也无从判断画面到底行不行）
+  if (state.autoPlay) {
+    state.autoPlay = false;
+    attemptPlay();
+    return;
+  }
+
+  // 继续观看入口：尝试自动开播（被浏览器策略拦截时静默失败，用户点一下即可）
+  if (resumeTarget() > 1) attemptPlay();
+}
+
+/* ────────────────────────────── 转码播放 ────────────────────────────── */
+
+/** 一开始就判定为必须转码的情况 */
+function shouldTranscodeFirst() {
+  const caps = state.caps;
+  const item = state.item;
+  // 剪辑是服务端现拼的 H.264 MP4，转码只会绕远路
+  if (item?.source === 'clip') return false;
+  if (!caps?.available || !item) return false;
+  const n = item.native ?? { container: true, video: true, audio: true };
+  // 容器或音频肯定不行 → 直接转，避免先失败一次
+  if (!n.container || !n.audio) return true;
+  if (item.playback === 'no' && !n.video) return true;
+  // 编码器探测：HEVC 特别虚，浏览器经常"报得出名字但解不了"，那样就是黑屏 + 有声
+  return !nativeCodecSupported(item);
+}
+
+/**
+ * 这个浏览器到底能不能真解这个视频编码
+ * @param {Item} item
+ */
+function nativeCodecSupported(item) {
+  const codec = (item.vcodec ?? '').toLowerCase();
+  if (!codec) return true;
+
+  // 本浏览器之前已经暴露过解不了（黑屏 / 零帧），直接认账
+  if (unsupportedCodecs().includes(codec)) return false;
+
+  /** @type {Record<string, string>} */
+  const probeTypes = {
+    hevc: 'video/mp4; codecs="hvc1"',
+    h264: 'video/mp4; codecs="avc1.42E01E"',
+    av1: 'video/mp4; codecs="av01.0.05M.08"',
+    vp9: 'video/webm; codecs="vp9"',
+    vp8: 'video/webm; codecs="vp8"',
+  };
+  const type = probeTypes[codec];
+  if (!type) return true;
+  const probe = document.createElement('video');
+  return probe.canPlayType(type) !== '';
+}
+
+/** 本浏览器解不了的编码列表（存本地，下次直接转码，不再黑屏一遍） */
+function unsupportedCodecs() {
+  const list = store.get('badCodecs', []);
+  return Array.isArray(list) ? list.map(String) : [];
+}
+
+/** @param {string} codec */
+function rememberBadCodec(codec) {
+  if (!codec) return;
+  const list = unsupportedCodecs();
+  if (list.includes(codec)) return;
+  store.set('badCodecs', [...list, codec].slice(-12));
+}
+
+/* ── 画面看门狗：有声音但一帧都没解出来时自动转码 ── */
+
+function startFrameWatch() {
+  stopFrameWatch();
+  if (state.mode !== 'native' || !state.caps?.available) return;
+
+  let emptyChecks = 0;
+  state.frameWatch = window.setInterval(() => {
+    if (state.mode !== 'native' || video.paused || video.ended) {
+      emptyChecks = 0;
+      return;
+    }
+    if (video.currentTime < 0.3) return;
+
+    const quality = typeof video.getVideoPlaybackQuality === 'function' ? video.getVideoPlaybackQuality() : null;
+    const frames = quality ? quality.totalVideoFrames : video.videoWidth > 0 ? 1 : 0;
+    if (frames > 0 && video.videoWidth > 0) {
+      emptyChecks = 0;
+      return;
+    }
+
+    emptyChecks += 1;
+    if (emptyChecks >= 2) {
+      stopFrameWatch();
+      void fallbackToTranscode('这个视频的画面编码浏览器解不了');
+    }
+  }, 700);
+}
+
+function stopFrameWatch() {
+  if (state.frameWatch) window.clearInterval(state.frameWatch);
+  state.frameWatch = undefined;
+}
+
+/** @param {string} reason */
+async function fallbackToTranscode(reason) {
+  if (!state.caps?.available) {
+    showPlaybackError(4);
+    return;
+  }
+  rememberBadCodec(state.item?.vcodec ?? '');
+  const at = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+  toast(`${reason}，正在自动转码…`);
+  try {
+    await startTranscode({ start: Math.max(0, at - 0.5), seekTo: at, play: true, reason: 'error' });
+  } catch {
+    showPlaybackError(4);
+  }
+}
+
+/** 懒加载 hls.js（只在真需要时拉，不影响原生播放的开销） */
+const HLS_URL = '/vendor/hls.light.min.mjs';
+/** @type {Promise<any>|null} */
+let hlsModule = null;
+function loadHlsLib() {
+  if (!hlsModule) {
+    hlsModule = import(HLS_URL)
+      .then((mod) => mod.default ?? mod.Hls)
+      .catch((err) => {
+        hlsModule = null; // 失败不缓存，下次还能重试
+        throw err;
+      });
+  }
+  return hlsModule;
+}
+
+/**
+ * 开启（或重开）一个转码会话并接到播放器上
+ * @param {{start?: number, seekTo?: number|null, quality?: string, mode?: string, play?: boolean, reason?: string}} [opts]
+ */
+async function startTranscode(opts = {}) {
+  const caps = state.caps;
+  const item = state.item;
+  if (!caps?.available || !item) throw new Error('转码不可用');
+
+  const { quality = state.quality, mode = undefined } = opts;
+  const start = Math.max(0, opts.start ?? 0);
+  const play = opts.play ?? !video.paused;
+  const token = ++state.hlsToken;
+  stopFrameWatch();
+
+  setLoading(start > 0.5 ? `正在转码…（从 ${fmtTime(start)} 开始）` : '正在转码…');
+
+  /** @type {any} */
+  let res;
+  try {
+    res = await postJSON('/api/transcode', { id: item.id, start, quality, mode });
+  } catch (err) {
+    hideLoading();
+    throw err;
+  }
+  if (token !== state.hlsToken) {
+    // 已被更新的请求取代，丢掉这个会话
+    void stopSession(res.sid);
+    return;
+  }
+
+  const previous = state.session;
+  state.session = res;
+  state.mode = 'hls';
+  state.baseTime = res.start ?? start;
+  state.quality = res.quality ?? quality;
+  state.pendingLanding = opts.seekTo ?? res.start ?? start;
+  state.autoPlay = play;
+
+  destroyHls();
+  if (previous && previous.sid !== res.sid) void stopSession(previous.sid);
+
+  renderMeta();
+  renderQualityMenu();
+  await attachHls(res.playlist);
+}
+
+/** @param {string} playlist */
+async function attachHls(playlist) {
+  const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
+  // Chrome 对 HLS 的 canPlayType 也返回 "maybe"（其实是解不了），
+  // 所以只有 Safari/iOS 这类自带 HLS 引擎的浏览器才走原生，其余一律 hls.js
+  const appleWebKit = !/** @type {any} */ (window).chrome;
+
+  if (nativeHls && appleWebKit) {
+    video.src = playlist;
+    video.addEventListener('loadedmetadata', () => onHlsReady(), { once: true });
+    return;
+  }
+
+  let Hls = null;
+  try {
+    Hls = await loadHlsLib();
+  } catch {
+    /* hls.js 没加载成功，下面降级 */
+  }
+
+  if (!Hls || !Hls.isSupported?.()) {
+    if (nativeHls) {
+      video.src = playlist;
+      video.addEventListener('loadedmetadata', () => onHlsReady(), { once: true });
+      return;
+    }
+    throw new Error('当前浏览器不支持 HLS 播放');
+  }
+
+  const hls = new Hls({ maxBufferLength: 40, backBufferLength: 20, enableWorker: true });
+  state.hls = hls;
+  hls.on(Hls.Events.ERROR, onHlsError);
+  hls.on(Hls.Events.MANIFEST_PARSED, () => onHlsReady());
+  hls.attachMedia(video);
+  hls.loadSource(playlist);
+}
+
+/** 首次可播（或切源后）的时候定位并开播 */
+function onHlsReady() {
+  const target = state.pendingLanding;
+  const play = state.autoPlay;
+  state.pendingLanding = null;
+  state.autoPlay = false;
+
+  hideLoading();
+  if (target != null) {
+    const local = Math.max(0, target - state.baseTime);
+    if (local > 0.2) video.currentTime = local;
+  }
+  updateProgressUI();
+  renderMeta();
+  if (state.subIndex >= 0) applySubtitle();
+  if (play) attemptPlay();
+}
+
+/**
+ * 尝试开播。切源/切模式之后元素常常还没就绪，play() 会被拒，
+ * 这里在 canplay 时补一次，避免"恢复成暂停状态"的尴尬。
+ * @param {number} [retries]
+ */
+function attemptPlay(retries = 2) {
+  const result = video.play();
+  if (!result || typeof result.catch !== 'function') return;
+  result.catch(() => {
+    if (retries <= 0) {
+      setPlayIcon(false);
+      stage.classList.remove('is-playing');
+      return;
+    }
+    let done = false;
+    const retry = () => {
+      if (done) return;
+      done = true;
+      video.removeEventListener('canplay', retry);
+      attemptPlay(retries - 1);
+    };
+    video.addEventListener('canplay', retry, { once: true });
+    window.setTimeout(retry, 2500);
+  });
+}
+
+/** @param {number} target 展示时间轴上的目标位置 */
+async function restartTranscodeAt(target) {
+  const play = !video.paused;
+  try {
+    await startTranscode({
+      start: Math.max(0, target - 0.75),
+      seekTo: target,
+      quality: state.quality,
+      mode: state.session?.mode,
+      play,
+    });
+  } catch (err) {
+    toast(`切换失败：${err instanceof Error ? err.message : err}`);
+  }
+}
+
+/** 切回直接播放原文件 */
+function switchToNative() {
+  const pos = uiPosition();
+  const wasPlaying = !video.paused && !video.ended;
+  destroyHls();
+  if (state.session) {
+    void stopSession(state.session.sid);
+    state.session = null;
+  }
+  state.mode = 'native';
+  state.baseTime = 0;
+  state.pendingLanding = pos;
+  state.autoPlay = wasPlaying;
+  startPlayback();
+  renderMeta();
+  renderQualityMenu();
+  if (state.subIndex >= 0) applySubtitle();
+}
+
+function destroyHls() {
+  if (!state.hls) return;
+  try {
+    state.hls.destroy();
+  } catch {
+    /* 已经销毁 */
+  }
+  state.hls = null;
+}
+
+/** @param {string} sid */
+function stopSession(sid) {
+  return fetch(`/api/transcode/${sid}`, { method: 'DELETE', keepalive: true }).catch(() => {});
+}
+
+/**
+ * hls.js 致命错误处理
+ * @param {any} _evt
+ * @param {any} data
+ */
+function onHlsError(_evt, data) {
+  if (!data?.fatal) return;
+
+  if (data.type === 'mediaError' && state.hls) {
+    try {
+      state.hls.recoverMediaError();
+      return;
+    } catch {
+      /* 继续走下面的兜底 */
+    }
+  }
+
+  if (data.type === 'networkError' && state.session && state.hlsRetries < 2) {
+    state.hlsRetries += 1;
+    toast('转码流中断，正在重新连接…');
+    void restartTranscodeAt(Math.max(state.baseTime, uiPosition()));
+    return;
+  }
+
+  showPlaybackError(0, data.details ?? '转码播放失败');
+}
+
+/** @param {string} text */
+function setLoading(text) {
+  loadingText.textContent = text;
+  loading.hidden = false;
+  stage.classList.add('is-loading');
+}
+
+function hideLoading() {
+  loading.hidden = true;
+  stage.classList.remove('is-loading');
+}
+
+/* ────────────────────────────── 画质菜单 ────────────────────────────── */
+
+function renderQualityMenu() {
+  const caps = state.caps;
+  if (!caps?.available) {
+    qualityBtn.hidden = true;
+    return;
+  }
+  qualityBtn.hidden = false;
+  qualityBtn.classList.toggle('is-active', state.mode === 'hls');
+  qualityBtn.title = state.mode === 'hls'
+    ? `转码播放中（${qualityLabel(state.quality)} · ${caps.encoder ?? ''}）`
+    : '画质 / 转码播放';
+
+  qualityMenu.innerHTML = `
+    <div class="menu-label">播放方式</div>
+    <button class="menu-item" type="button" data-mode="native" role="menuitemradio" aria-checked="${state.mode === 'native'}">
+      ${icon('check', 'check')}<span>直接播放原文件</span>
+    </button>
+    ${caps.qualities
+      .map(
+        (q) => `<button class="menu-item" type="button" data-quality="${q.value}" role="menuitemradio" aria-checked="${state.mode === 'hls' && state.quality === q.value}">
+          ${icon('check', 'check')}<span>转码 · ${esc(q.label)}</span>
+        </button>`,
+      )
+      .join('')}
+    <div class="menu-sep"></div>
+    <div class="menu-row"><span class="lbl">编码器</span><span class="tnum">${esc(caps.encoder ?? '—')}${caps.hardware ? ' 硬件' : ' 软件'}</span></div>`;
+
+  qualityMenu.querySelector('[data-mode="native"]')?.addEventListener('click', () => {
+    closeMenus();
+    switchToNative();
+  });
+  qualityMenu.querySelectorAll('[data-quality]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      closeMenus();
+      const quality = btn.getAttribute('data-quality') ?? 'auto';
+      const pos = uiPosition();
+      void startTranscode({ start: Math.max(0, pos - 0.75), seekTo: pos, quality, play: !video.paused }).catch((err) => {
+        toast(`切换画质失败：${err instanceof Error ? err.message : err}`);
+      });
+    });
+  });
+}
+
+/* ────────────────────────────── 事件绑定 ────────────────────────────── */
+
+function bindGlobalEvents() {
+  playBtn.addEventListener('click', togglePlay);
+  bigPlay.addEventListener('click', togglePlay);
+  video.addEventListener('click', () => {
+    if (state.dragging) return;
+    togglePlay();
+  });
+  video.addEventListener('dblclick', toggleFullscreen);
+
+  $('clipBtn').addEventListener('click', () => {
+    if (state.item?.source === 'clip') {
+      toast('剪辑里不能再剪，先打开原片');
+      return;
+    }
+    clipPanel.toggle();
+  });
+
+  video.addEventListener('play', () => {
+    stage.classList.add('is-playing');
+    setPlayIcon(true);
+    startLoop();
+    poke();
+    // 结束时若用户点了重播/拖动进度后重新播放，结束页要收起
+    if (!ends.hidden) hideEnds();
+  });
+  video.addEventListener('seeking', () => {
+    if (!ends.hidden && video.currentTime < (video.duration || 0) - 0.5) hideEnds();
+  });
+  video.addEventListener('pause', () => {
+    stage.classList.remove('is-playing');
+    stage.classList.remove('is-idle');
+    setPlayIcon(false);
+    stopLoop();
+    updateProgressUI();
+    saveProgress(true);
+    hideAutoNextCountdown();
+  });
+  video.addEventListener('waiting', () => stage.classList.add('is-loading'));
+  video.addEventListener('playing', () => {
+    state.clipRetries = 0;
+    stage.classList.remove('is-loading');
+    stage.classList.add('is-playing');
+    // 真的播起来了，说明转码链路是通的，重试计数归零
+    state.hlsRetries = 0;
+    startFrameWatch();
+  });
+  video.addEventListener('timeupdate', updateProgressUI);
+  video.addEventListener('progress', updateProgressUI);
+  video.addEventListener('durationchange', updateProgressUI);
+  video.addEventListener('ended', onEnded);
+  video.addEventListener('error', onVideoError);
+
+  // 拖动与悬停
+  seek.addEventListener('pointerdown', onSeekDown);
+  seek.addEventListener('pointermove', onSeekMove);
+  seek.addEventListener('pointerup', onSeekUp);
+  seek.addEventListener('pointercancel', onSeekUp);
+  seek.addEventListener('pointerleave', () => {
+    if (!state.dragging) hidePreview();
+  });
+  seek.addEventListener('keydown', onSeekKey);
+
+  // 鼠标/触摸活动 → 显示控件
+  for (const ev of /** @type {const} */ (['pointermove', 'pointerdown', 'touchstart', 'keydown'])) {
+    stage.addEventListener(ev, poke, { passive: true });
+  }
+  stage.addEventListener('pointerleave', () => {
+    if (!video.paused) stage.classList.add('is-idle');
+  });
+
+  // 音量
+  muteBtn.addEventListener('click', () => {
+    video.muted = !video.muted;
+    if (!video.muted && video.volume === 0) video.volume = 0.6;
+    volumeInput.value = String(video.volume);
+    updateVolumeIcon();
+    store.set('volume', video.volume);
+  });
+  volumeInput.addEventListener('input', () => {
+    video.volume = Number(volumeInput.value);
+    video.muted = video.volume === 0;
+    updateVolumeIcon();
+    store.set('volume', video.volume);
+  });
+
+  // 字幕 / 倍速 / 画中画 / 全屏
+  ccBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    toggleMenu(ccMenu);
+  });
+  qualityBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    toggleMenu(qualityMenu);
+  });
+  speedBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    toggleMenu(speedMenu);
+  });
+  pipBtn.addEventListener('click', togglePip);
+  fsBtn.addEventListener('click', toggleFullscreen);
+  document.addEventListener('fullscreenchange', updateFullscreenIcon);
+
+  document.addEventListener('pointerdown', (ev) => {
+    const target = /** @type {HTMLElement} */ (ev.target);
+    if (!target.closest('.menu-anchor')) closeMenus();
+  });
+
+  prevBtn.addEventListener('click', () => navigate(state.prev));
+  nextBtn.addEventListener('click', () => navigate(pickNext()));
+  modeBtn.addEventListener('click', cyclePlayMode);
+
+  moreBtn.addEventListener('click', () => toggleMenu(moreMenu));
+  $('renameBtn').addEventListener('click', () => {
+    closeMenus();
+    void renameCurrent();
+  });
+  $('deleteBtn').addEventListener('click', () => {
+    closeMenus();
+    void deleteCurrent();
+  });
+
+  sheetOk.addEventListener('click', () => sheet.close('ok'));
+  $('sheetCancel').addEventListener('click', () => sheet.close('cancel'));
+  $('sheetForm').addEventListener('submit', (ev) => ev.preventDefault());
+  sheetInput.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter') return;
+    ev.preventDefault();
+    sheet.close('ok');
+  });
+
+  endsReplay.addEventListener('click', () => {
+    hideEnds();
+    seekTo(0);
+    void video.play().catch(() => {});
+  });
+  errRetry.addEventListener('click', () => {
+    errorPanel.hidden = true;
+    if (state.mode === 'hls' && state.session) {
+      void restartTranscodeAt(uiPosition());
+      return;
+    }
+    video.load();
+    void video.play().catch(() => {});
+  });
+
+  document.addEventListener('keydown', onKeyDown);
+
+  // 进度落盘：定时 + 隐藏页面时兜底
+  window.setInterval(() => {
+    if (!video.paused && !video.ended) saveProgress();
+  }, SAVE_INTERVAL);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') beaconProgress();
+  });
+  window.addEventListener('pagehide', beaconProgress);
+
+  previewImg.addEventListener('load', () => {
+    previewImg.classList.add('is-loaded');
+    preview.classList.add('is-ready');
+  });
+  previewImg.addEventListener('error', () => {
+    state.previewEnabled = false;
+    hidePreview();
+  });
+}
+
+/* ────────────────────────────── 播放控制 ────────────────────────────── */
+
+function togglePlay() {
+  if (video.paused || video.ended) {
+    if (video.ended) seekTo(0);
+    void video.play().catch(() => toast('播放被浏览器拦截，请再点一次'));
+  } else {
+    video.pause();
+  }
+}
+
+/** @param {number} delta */
+function nudge(delta) {
+  const total = uiDuration();
+  if (!(total > 0)) return;
+  seekTo(uiPosition() + delta);
+  toast(delta > 0 ? `快进 ${Math.abs(delta)} 秒` : `后退 ${Math.abs(delta)} 秒`);
+  updateProgressUI();
+}
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) {
+    void document.exitFullscreen();
+  } else {
+    void stage.requestFullscreen?.().catch(() => toast('当前浏览器不允许全屏'));
+  }
+}
+
+async function togglePip() {
+  try {
+    if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else await video.requestPictureInPicture();
+  } catch {
+    toast('这个小窗口模式不可用');
+  }
+}
+
+/** @param {Item|null} target */
+/** @param {{ id: string }|null} target */
+function navigate(target) {
+  if (!target) return;
+  saveProgress(true);
+  location.href = `/watch/${target.id}`;
+}
+
+/* ────────────────────────────── 进度条 ────────────────────────────── */
+
+/** 展示用的总时长：转码时以源文件时长为准（HLS 的 duration 会随着转码增长） */
+function uiDuration() {
+  const known = state.item?.duration ?? 0;
+  if (state.mode === 'hls') return known > 0 ? known : video.duration || 0;
+  return Number.isFinite(video.duration) ? video.duration : known;
+}
+
+/** 展示用的当前播放位置（转码时要把时间轴原点加回去） */
+function uiPosition() {
+  const t = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+  return state.mode === 'hls' ? state.baseTime + t : t;
+}
+
+/** @param {PointerEvent} ev */
+function onSeekDown(ev) {
+  if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+  state.dragging = true;
+  seek.classList.add('is-dragging');
+  seek.setPointerCapture(ev.pointerId);
+  state.pendingSeek = timeAt(ev.clientX);
+  updateProgressUI();
+  updateHover(ev);
+}
+
+/** @param {PointerEvent} ev */
+function onSeekMove(ev) {
+  if (state.dragging) {
+    state.pendingSeek = timeAt(ev.clientX);
+    updateProgressUI();
+  }
+  updateHover(ev);
+}
+
+/** @param {PointerEvent} ev */
+function onSeekUp(ev) {
+  if (!state.dragging) return;
+  state.dragging = false;
+  seek.classList.remove('is-dragging');
+  const t = timeAt(ev.clientX);
+  seekTo(t);
+  updateProgressUI();
+}
+
+/** @param {KeyboardEvent} ev */
+function onSeekKey(ev) {
+  if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+    ev.preventDefault();
+    nudge(ev.key === 'ArrowRight' ? 5 : -5);
+  }
+}
+
+/**
+ * 跳转到展示时间轴上的某个位置（转码时会自动判断是直接 seek 还是重开会话）
+ * @param {number} target
+ */
+function seekTo(target) {
+  const dur = uiDuration();
+  const t = Math.max(0, Math.min(dur > 0 ? dur - 0.2 : target, target));
+
+  if (state.mode === 'native') {
+    if (Number.isFinite(video.duration)) video.currentTime = Math.min(t, Math.max(0, video.duration - 0.15));
+    updateProgressUI();
+    return;
+  }
+
+  // HLS：落在已转出的窗口内就直接 seek，否则重开一个从目标位置开始的会话
+  const local = t - state.baseTime;
+  const available = Number.isFinite(video.duration) ? video.duration : 0;
+  if (local >= 0 && local <= Math.max(0, available - 0.4)) {
+    video.currentTime = local;
+    updateProgressUI();
+  } else {
+    void restartTranscodeAt(t);
+  }
+}
+
+/** @param {number} clientX */
+function timeAt(clientX) {
+  const rect = seek.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+  return ratio * uiDuration();
+}
+
+function updateProgressUI() {
+  const dur = uiDuration();
+  const pos = state.dragging ? state.pendingSeek : uiPosition();
+  const pct = dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0;
+
+  seekPlayed.style.width = `${pct}%`;
+  seekHandle.style.left = `${pct}%`;
+  seek.setAttribute('aria-valuenow', String(Math.round(pct)));
+  seek.setAttribute('aria-valuetext', `${fmtTime(pos)} / ${fmtTime(dur)}`);
+  curTime.textContent = fmtTime(pos);
+  durTime.textContent = dur > 0 ? fmtTime(dur) : '--:--';
+
+  if (video.buffered.length > 0 && dur > 0) {
+    const start = video.buffered.start(0);
+    const end = video.buffered.end(video.buffered.length - 1);
+    const offset = state.mode === 'hls' ? state.baseTime : 0;
+    const leftPct = Math.max(0, Math.min(100, ((start + offset) / dur) * 100));
+    const widthPct = Math.max(0, Math.min(100 - leftPct, ((end - start) / dur) * 100));
+    seekBuffer.style.left = `${leftPct}%`;
+    seekBuffer.style.width = `${widthPct}%`;
+  }
+}
+
+/** 用 rAF 让进度条平滑推进（timeupdate 只有 4Hz） */
+function startLoop() {
+  if (state.rafId) return;
+  const tick = () => {
+    if (video.paused || video.ended) {
+      state.rafId = undefined;
+      return;
+    }
+    updateProgressUI();
+    state.rafId = requestAnimationFrame(tick);
+  };
+  state.rafId = requestAnimationFrame(tick);
+}
+
+function stopLoop() {
+  if (state.rafId) cancelAnimationFrame(state.rafId);
+  state.rafId = undefined;
+}
+
+/** @param {PointerEvent} ev */
+function updateHover(ev) {
+  if (!state.previewEnabled) return;
+  // 用展示时间轴的总长（转码时 video.duration 只是已转出的那段）
+  const dur = uiDuration();
+  if (!Number.isFinite(dur) || dur <= 0) return;
+
+  const rect = seek.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+  const t = ratio * dur;
+  const half = 88;
+  const x = Math.max(half, Math.min(rect.width - half, ev.clientX - rect.left));
+
+  preview.style.left = `${x}px`;
+  previewTime.textContent = fmtTime(t);
+  preview.classList.add('is-on');
+
+  const sec = Math.round(t);
+  if (sec !== state.previewSecond) {
+    state.previewSecond = sec;
+    preview.classList.remove('is-ready');
+    previewImg.classList.remove('is-loaded');
+    previewImg.src = `/preview/${itemId}?t=${sec}`;
+  }
+}
+
+function hidePreview() {
+  preview.classList.remove('is-on');
+  state.previewSecond = -1;
+}
+
+/* ────────────────────────────── 字幕 ────────────────────────────── */
+
+function setupSubtitles() {
+  const subs = state.item?.subs ?? [];
+  ccBtn.disabled = subs.length === 0;
+  ccBtn.classList.toggle('is-active', state.subIndex >= 0);
+  applyCueSize(state.subSize);
+
+  // 默认开启中文字幕，省一次点击
+  const zh = subs.find((s) => s.lang === 'zh');
+  if (zh) state.subIndex = zh.i;
+
+  renderCcMenu();
+  // 字幕要在 video 有 src 之后挂，否则 Chrome 会丢 cues；转码路径由 onHlsReady 负责
+  if (state.subIndex >= 0 && video.getAttribute('src')) applySubtitle();
+}
+
+function applySubtitle() {
+  if (state.subIndex < 0) {
+    state.trackEl?.remove();
+    state.trackEl = null;
+    subtitlesEl.classList.remove('is-on');
+    subtitlesEl.textContent = '';
+    ccBtn.classList.remove('is-active');
+    return;
+  }
+  const sub = state.item?.subs?.find((s) => s.i === state.subIndex);
+  if (!sub) return;
+
+  if (!state.trackEl) {
+    const track = document.createElement('track');
+    track.kind = 'subtitles';
+    track.default = true;
+    track.addEventListener('load', () => {
+      const textTrack = track.track;
+      if (!textTrack) return;
+      // hidden：cues 仍然可用并触发 cuechange，但不让浏览器自己排版
+      textTrack.mode = 'hidden';
+      textTrack.addEventListener('cuechange', renderCues);
+      renderCues();
+    });
+    video.appendChild(track);
+    state.trackEl = track;
+  }
+
+  const track = state.trackEl;
+  track.srclang = sub.lang || 'und';
+  track.label = sub.label;
+  // 转码后视频时间轴从 baseTime 开始，字幕要整体前移相同的量（用户手动调的字幕延迟仍然叠加）
+  const shift = state.subOffset - (state.mode === 'hls' ? state.baseTime : 0);
+  track.src = `/api/subs/${state.item?.id ?? itemId}/${sub.i}?offset=${shift.toFixed(1)}`;
+  ccBtn.classList.add('is-active');
+  ccBtn.title = `字幕：${sub.label}`;
+}
+
+/** 自绘字幕：把当前活跃 cue 渲染到覆盖层 */
+function renderCues() {
+  const textTrack = state.trackEl?.track;
+  const active = textTrack?.activeCues;
+  if (!active || active.length === 0) {
+    subtitlesEl.classList.remove('is-on');
+    subtitlesEl.textContent = '';
+    return;
+  }
+  const html = [];
+  for (const cue of Array.from(active)) {
+    const raw = /** @type {VTTCue} */ (cue).text ?? '';
+    for (const line of String(raw).split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      html.push(`<span class="cue-line">${escapeCue(line)}</span>`);
+    }
+  }
+  subtitlesEl.innerHTML = html.join('');
+  subtitlesEl.classList.toggle('is-on', html.length > 0);
+}
+
+/**
+ * 字幕文本转义，只放行 <i> <b> <u> 三种内联标签
+ * @param {string} text
+ */
+function escapeCue(text) {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/&lt;(\/?)(i|b|u)&gt;/gi, '<$1$2>')
+    .replace(/\{\\[^}]*\}/g, '');
+}
+
+function renderCcMenu() {
+  const subs = state.item?.subs ?? [];
+  if (!subs.length) {
+    ccMenu.innerHTML = `<div class="menu-label">字幕</div><div class="menu-row"><span class="lbl">这个视频没有外挂字幕</span></div>`;
+    return;
+  }
+
+  /** @type {Array<{i: number, label: string}>} */
+  const options = [{ i: -1, label: '关闭字幕' }, ...subs.map((s) => ({ i: s.i, label: s.label }))];
+  const offsetText = `${state.subOffset > 0 ? '+' : ''}${state.subOffset.toFixed(1)}s`;
+  const sizes = /** @type {Array<['sm'|'md'|'lg', string]>} */ ([['sm', '小'], ['md', '中'], ['lg', '大']]);
+
+  ccMenu.innerHTML = `
+    <div class="menu-label">字幕</div>
+    ${options
+      .map(
+        (o) => `<button class="menu-item" type="button" data-sub="${o.i}" role="menuitemradio" aria-checked="${o.i === state.subIndex}">
+          ${icon('check', 'check')}<span>${esc(o.label)}</span>
+        </button>`,
+      )
+      .join('')}
+    <div class="menu-sep"></div>
+    <div class="menu-row">
+      <span class="lbl">延迟</span>
+      <button class="mini-btn" type="button" data-offset="-0.5">−0.5</button>
+      <span class="tnum" style="min-width:46px;text-align:center">${offsetText}</span>
+      <button class="mini-btn" type="button" data-offset="0.5">+0.5</button>
+    </div>
+    <div class="menu-row">
+      <span class="lbl">字号</span>
+      ${sizes
+        .map(([value, label]) => `<button class="mini-btn${state.subSize === value ? ' is-on' : ''}" type="button" data-size="${value}">${label}</button>`)
+        .join('')}
+    </div>`;
+
+  ccMenu.querySelectorAll('[data-sub]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.subIndex = Number(btn.getAttribute('data-sub'));
+      applySubtitle();
+      renderCcMenu();
+    });
+  });
+  ccMenu.querySelectorAll('[data-offset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const delta = Number(btn.getAttribute('data-offset'));
+      state.subOffset = Math.max(-30, Math.min(30, Math.round((state.subOffset + delta) * 10) / 10));
+      if (state.subIndex >= 0) applySubtitle();
+      renderCcMenu();
+      toast(`字幕延迟 ${state.subOffset > 0 ? '+' : ''}${state.subOffset.toFixed(1)} 秒`);
+    });
+  });
+  ccMenu.querySelectorAll('[data-size]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const size = /** @type {'sm'|'md'|'lg'} */ (btn.getAttribute('data-size') ?? 'md');
+      applyCueSize(size);
+      store.set('subSize', size);
+      renderCcMenu();
+    });
+  });
+}
+
+/** @param {'sm'|'md'|'lg'} size */
+function applyCueSize(size) {
+  state.subSize = size;
+  subtitlesEl.dataset.size = size;
+}
+
+/* ────────────────────────────── 倍速 ────────────────────────────── */
+
+function renderSpeedMenu() {
+  speedMenu.innerHTML = `
+    <div class="menu-label">播放速度</div>
+    ${SPEEDS.map(
+      (s) => `<button class="menu-item" type="button" data-speed="${s}" role="menuitemradio" aria-checked="${Math.abs(video.playbackRate - s) < 0.01}">
+        ${icon('check', 'check')}<span>${s === 1 ? '1.0× 正常' : `${s}×`}</span>
+      </button>`,
+    ).join('')}`;
+
+  speedMenu.querySelectorAll('[data-speed]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const speed = Number(btn.getAttribute('data-speed'));
+      video.playbackRate = speed;
+      store.set('speed', speed);
+      updateSpeedButton();
+      renderSpeedMenu();
+      closeMenus();
+      toast(`播放速度 ${speed}×`);
+    });
+  });
+}
+
+function updateSpeedButton() {
+  const rate = video.playbackRate;
+  speedBtn.classList.toggle('is-active', Math.abs(rate - 1) > 0.01);
+  speedBtn.title = `播放速度 ${rate}×（Shift + , / . 调节）`;
+}
+
+/* ────────────────────────────── 菜单 / 提示 ────────────────────────────── */
+
+/**
+ * @param {HTMLElement} menu
+ */
+function toggleMenu(menu) {
+  const willOpen = menu.hidden;
+  closeMenus();
+  if (willOpen) {
+    menu.hidden = false;
+    stage.classList.remove('is-idle');
+  }
+}
+
+function closeMenus() {
+  for (const menu of [ccMenu, speedMenu, qualityMenu, moreMenu]) menu.hidden = true;
+}
+
+/** @param {string} message */
+function toast(message) {
+  const node = document.createElement('div');
+  node.className = 'toast';
+  node.textContent = message;
+  toasts.appendChild(node);
+  window.setTimeout(() => {
+    node.style.transition = 'opacity .25s, transform .25s';
+    node.style.opacity = '0';
+    node.style.transform = 'translateY(-6px)';
+    window.setTimeout(() => node.remove(), 260);
+  }, 2000);
+}
+
+function showFirstHint() {
+  if (state.hinted || store.get('hintShown', false)) return;
+  state.hinted = true;
+  store.set('hintShown', true);
+  window.setTimeout(() => toast('空格 播放/暂停 · ← → 快进 · F 全屏 · C 字幕'), 1400);
+}
+
+/** 显示控件并重置自动隐藏计时 */
+function poke() {
+  stage.classList.remove('is-idle');
+  if (state.idleTimer) window.clearTimeout(state.idleTimer);
+  if (!video.paused) {
+    state.idleTimer = window.setTimeout(() => {
+      if (!video.paused && ccMenu.hidden && speedMenu.hidden && qualityMenu.hidden && ends.hidden) stage.classList.add('is-idle');
+    }, IDLE_MS);
+  }
+}
+
+/* ────────────────────────────── 图标状态 ────────────────────────────── */
+
+/**
+ * @param {Element} node
+ * @param {string} name
+ */
+function setIcon(node, name) {
+  node.querySelector('svg')?.remove();
+  node.insertAdjacentHTML('afterbegin', icon(name));
+}
+
+/** @param {boolean} playing */
+function setPlayIcon(playing) {
+  setIcon(playBtn, playing ? 'pause' : 'play');
+  playBtn.title = playing ? '暂停（空格）' : '播放（空格）';
+  playBtn.setAttribute('aria-label', playing ? '暂停' : '播放');
+  setIcon(bigPlay, 'play');
+}
+
+function updateVolumeIcon() {
+  const name = video.muted || video.volume === 0 ? 'mute' : video.volume < 0.5 ? 'volume-low' : 'volume';
+  setIcon(muteBtn, name);
+}
+
+function updateFullscreenIcon() {
+  setIcon(fsBtn, document.fullscreenElement ? 'fullscreen-exit' : 'fullscreen');
+}
+
+/* ────────────────────────────── 进度记忆 ────────────────────────────── */
+
+/** @param {boolean} [force] */
+function saveProgress(force = false) {
+  const dur = uiDuration();
+  if (!state.item || !(dur > 0)) return;
+  const pos = video.ended ? dur : uiPosition();
+  if (!force && Math.abs(pos - state.lastSaved) < 2) return;
+  state.lastSaved = pos;
+  void fetch('/api/progress', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: state.item.id, position: Math.round(pos), duration: Math.round(dur) }),
+    keepalive: true,
+  }).catch(() => {});
+}
+
+function beaconProgress() {
+  const dur = uiDuration();
+  if (!state.item || !(dur > 0)) return;
+  const payload = JSON.stringify({ id: state.item.id, position: Math.round(uiPosition()), duration: Math.round(dur) });
+  try {
+    navigator.sendBeacon('/api/progress', new Blob([payload], { type: 'application/json' }));
+  } catch {
+    /* 忽略 */
+  }
+  // 关页面时顺手把转码会话关掉，不用等服务端空闲回收
+  if (state.session) void stopSession(state.session.sid);
+}
+
+/* ────────────────────────────── 播放模式 ────────────────────────────── */
+
+function applyPlayMode() {
+  const saved = String(store.get('playMode', 'list'));
+  state.playMode = /** @type {any} */ (PLAY_MODES.some((m) => m.key === saved) ? saved : 'list');
+  renderPlayMode();
+}
+
+function renderPlayMode() {
+  const mode = PLAY_MODES.find((m) => m.key === state.playMode) ?? PLAY_MODES[0];
+  setIcon(modeBtn, mode.icon);
+  modeBtn.title = `播放模式：${mode.label}（点击切换）`;
+  modeBtn.classList.toggle('is-active', mode.key !== 'list');
+}
+
+function cyclePlayMode() {
+  const index = PLAY_MODES.findIndex((m) => m.key === state.playMode);
+  const next = PLAY_MODES[(index + 1) % PLAY_MODES.length];
+  state.playMode = next.key;
+  store.set('playMode', state.playMode);
+  renderPlayMode();
+  updateNavButtons();
+  toast(`播放模式：${next.label}`);
+}
+
+/** 媒体库顺序，用来找"下一个" */
+async function loadQueue() {
+  try {
+    const res = await getJSON('/api/queue');
+    state.queue = Array.isArray(res?.items) ? res.items : [];
+  } catch {
+    state.queue = [];
+  }
+  updateNavButtons();
+}
+
+/**
+ * 按当前模式挑下一个视频
+ * @returns {Item|null}
+ */
+function pickNext() {
+  const current = state.item?.id;
+  if (state.playMode === 'shuffle') {
+    const pool = (state.queue ?? []).filter((x) => x.id !== current);
+    if (pool.length) return pool[Math.floor(Math.random() * pool.length)];
+    return state.next;
+  }
+  if (state.next) return state.next;
+  if (state.playMode === 'repeat-all') {
+    return (state.queue ?? []).find((x) => x.id !== current) ?? null;
+  }
+  return null;
+}
+
+function updateNavButtons() {
+  prevBtn.disabled = !state.prev;
+  if (state.prev) prevBtn.title = `上一个：${state.prev.title}`;
+  const next = pickNext();
+  nextBtn.disabled = !next;
+  nextBtn.title = next ? `下一个：${next.title}` : '没有下一个了';
+}
+
+/**
+ * 统一的输入 / 确认弹窗
+ * @param {{title: string, note?: string, value?: string|null, okText?: string, danger?: boolean}} opts
+ * @returns {Promise<string|null>} 取消返回 null
+ */
+function askSheet(opts) {
+  const initial = typeof opts.value === 'string' ? opts.value : '';
+  const withInput = typeof opts.value === 'string';
+  sheetTitle.textContent = opts.title;
+  sheetNote.textContent = opts.note ?? '';
+  sheetNote.hidden = !opts.note;
+  sheetInput.hidden = !withInput;
+  sheetInput.value = initial;
+  sheetOk.textContent = opts.okText ?? '确定';
+  sheetOk.classList.toggle('btn--danger', Boolean(opts.danger));
+  sheet.returnValue = '';
+  return new Promise((resolve) => {
+    sheet.addEventListener(
+      'close',
+      () => resolve(sheet.returnValue === 'ok' ? (withInput ? sheetInput.value.trim() : '') : null),
+      { once: true },
+    );
+    if (!sheet.open) sheet.showModal();
+    if (withInput) {
+      sheetInput.focus();
+      sheetInput.select();
+    } else {
+      sheetOk.focus();
+    }
+  });
+}
+
+/** 改名/删除前把进度落盘，避免服务端迁移的是旧值 */
+async function flushProgress() {
+  const dur = uiDuration();
+  if (!state.item || !(dur > 0)) return;
+  await fetch('/api/progress', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: state.item.id, position: Math.round(uiPosition()), duration: Math.round(dur) }),
+    keepalive: true,
+  }).catch(() => {});
+}
+
+async function renameCurrent() {
+  const item = state.item;
+  if (!item) return;
+  const isClip = item.source === 'clip';
+  const value = await askSheet({
+    title: isClip ? '重命名剪辑' : '重命名视频',
+    note: isClip
+      ? '只改剪辑的显示名，源视频不受影响。'
+      : '会同时改磁盘上的文件名；播放进度、封面和引用它的剪辑都会跟着迁移。',
+    value: item.title,
+  });
+  if (value === null) return;
+  if (!value || value === item.title) return;
+  try {
+    await flushProgress();
+    const res = await postJSON(`/api/item/${item.id}/rename`, { title: value });
+    if (res.id && res.id !== item.id) location.replace(`/watch/${res.id}`);
+    else location.reload();
+  } catch (err) {
+    toast(`重命名失败：${err instanceof Error ? err.message : err}`);
+  }
+}
+
+async function deleteCurrent() {
+  const item = state.item;
+  if (!item) return;
+  const isClip = item.source === 'clip';
+  const answer = await askSheet({
+    title: isClip ? '删除这条剪辑？' : '删除这个视频？',
+    note: isClip
+      ? `「${item.title}」会被删除，源视频和其他剪辑不受影响。`
+      : `「${item.title}」会被移到 .trash 目录，需要时可以手动找回。`,
+    value: null,
+    okText: '删除',
+    danger: true,
+  });
+  if (answer === null) return;
+  try {
+    const res = await requestJSON(`/api/item/${item.id}`, { method: 'DELETE' });
+    if (res.clips) toast(`已从 ${res.clips} 条剪辑里移除相关片段`);
+    location.href = '/';
+  } catch (err) {
+    toast(`删除失败：${err instanceof Error ? err.message : err}`);
+  }
+}
+
+/* ────────────────────────────── 结束页 ────────────────────────────── */
+
+async function onEnded() {
+  stopLoop();
+  closeMenus();
+  hidePreview();
+  saveProgress(true);
+
+  // 单曲循环：原地重来，连结束页都不显示
+  if (state.playMode === 'repeat-one') {
+    hideEnds();
+    video.currentTime = 0;
+    void attemptPlay();
+    return;
+  }
+
+  const next = pickNext();
+  const continues = Boolean(
+    next && state.item && next.episode != null && state.item.episode != null && sameFolder(state.item, next),
+  );
+  // 列表循环 / 随机：不管是不是连集，都自动往下走
+  const auto = Boolean(next) && (continues || state.playMode === 'repeat-all' || state.playMode === 'shuffle');
+
+  endsTitle.textContent = '播放结束';
+  if (next) {
+    endsText.textContent = continues
+      ? `下一集：${next.episode != null ? epLabel(next.season, next.episode) : ''} ${next.title}`
+      : `下一个：${next.title}`;
+    endsNext.hidden = false;
+    endsNext.href = `/watch/${next.id}`;
+    endsNext.innerHTML = `${icon('next')}<span>${continues ? '下一集' : '下一个'}</span>`;
+  } else {
+    endsText.textContent = state.playMode === 'shuffle' ? '没有别的视频了。' : '这是媒体库里的最后一个视频。';
+    endsNext.hidden = true;
+  }
+  ends.hidden = false;
+  hideAutoNextCountdown();
+
+  if (auto && next) {
+    state.countdown = 8;
+    renderCountdown();
+    // 任何交互都会取消自动播放
+    const cancel = () => hideAutoNextCountdown();
+    ends.addEventListener('pointerdown', cancel, { once: true });
+    document.addEventListener('keydown', cancel, { once: true });
+    state.autoNextTimer = window.setInterval(() => {
+      state.countdown -= 1;
+      if (state.countdown <= 0) {
+        hideAutoNextCountdown();
+        location.href = `/watch/${next.id}`;
+        return;
+      }
+      renderCountdown();
+    }, 1000);
+  }
+}
+
+/**
+ * @param {Item} a
+ * @param {Item} b
+ */
+function sameFolder(a, b) {
+  return (a.folder ?? '') === (b.folder ?? '');
+}
+
+function renderCountdown() {
+  if (state.countdown <= 0) return;
+  endsText.textContent = `${endsText.textContent.replace(/（\d+ 秒后自动播放）$/, '')}（${state.countdown} 秒后自动播放）`;
+}
+
+function hideAutoNextCountdown() {
+  if (state.autoNextTimer) window.clearInterval(state.autoNextTimer);
+  state.autoNextTimer = undefined;
+  state.countdown = 0;
+}
+
+function hideEnds() {
+  ends.hidden = true;
+  hideAutoNextCountdown();
+}
+
+/* ────────────────────────────── 错误 ────────────────────────────── */
+
+function onVideoError() {
+  const code = video.error?.code ?? 0;
+
+  // 剪辑的失败原因在服务端（源文件被删、参数不兼容、还在准备…），问一下再报
+  if (state.item?.source === 'clip') {
+    void getJSON(`/media/${state.item.id}?probe=1`)
+      .then((res) => {
+        if (res?.ok) {
+          state.clipRetries = 0;
+          video.load();
+          return;
+        }
+        if (res?.pending) {
+          state.clipRetries += 1;
+          setLoading(res.message || '正在准备剪辑…');
+          if (state.clipRetries <= 160) {
+            window.setTimeout(() => {
+              if (state.item?.source === 'clip') video.load();
+            }, 2500);
+          } else {
+            fail('剪辑准备超时', '重编码花的时间太长了。稍等片刻再打开这个剪辑。');
+          }
+          return;
+        }
+        fail('这个剪辑暂时播不了', res?.error || '源视频可能已经被移动或删除。');
+      })
+      .catch(() => showPlaybackError(code));
+    return;
+  }
+
+  // 原生播不了 → 自动切转码（这是“能看”而不是“报错”的关键）
+  if (state.mode === 'native' && state.caps?.available && (code === 3 || code === 4)) {
+    const at = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+    toast('浏览器解不了这个编码，已自动切换为转码播放');
+    void startTranscode({ start: Math.max(0, at - 0.5), seekTo: at, play: true, reason: 'error' }).catch(() => {
+      showPlaybackError(code);
+    });
+    return;
+  }
+
+  showPlaybackError(code);
+}
+
+/**
+ * @param {number} code
+ * @param {string} [detail]
+ */
+function showPlaybackError(code, detail) {
+  /** @type {Record<number, string>} */
+  const reasons = {
+    1: '播放被中止。',
+    2: '网络中断，读不到后面的数据。',
+    3: '视频解码失败，文件可能损坏。',
+    4: '浏览器不支持这个视频的容器或编码。',
+  };
+  const reason = detail || reasons[code] || '播放失败。';
+  const hint = state.caps?.available
+    ? '已经尝试过自动转码仍然失败，文件可能损坏，或者格式实在特殊。可以先下载到本机用其他播放器看。'
+    : '常见原因是 HEVC/H.265、AVI/RMVB/WMV 这类浏览器不支持的编码，或者 10bit 色深。转成 H.264 + AAC 的 MP4 就能直接播。';
+  fail(reason, hint);
+}
+
+/**
+ * @param {string} title
+ * @param {string} detail
+ */
+function fail(title, detail) {
+  hideLoading();
+  errorPanel.hidden = false;
+  const h3 = errorPanel.querySelector('h3');
+  if (h3) h3.textContent = title;
+  errText.textContent = detail;
+  if (!state.item) {
+    errPath.hidden = true;
+    errDownload.hidden = true;
+    errRetry.hidden = true;
+  }
+}
+
+/* ────────────────────────────── 键盘 ────────────────────────────── */
+
+/** @param {KeyboardEvent} ev */
+function onKeyDown(ev) {
+  const target = /** @type {HTMLElement} */ (ev.target);
+  if (target.matches('input, select, textarea')) return;
+  if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+
+  switch (ev.key) {
+    case ' ':
+    case 'k':
+    case 'K':
+      ev.preventDefault();
+      togglePlay();
+      break;
+    case 'ArrowRight':
+      ev.preventDefault();
+      nudge(5);
+      break;
+    case 'ArrowLeft':
+      ev.preventDefault();
+      nudge(-5);
+      break;
+    case '[':
+      ev.preventDefault();
+      if (state.item?.source !== 'clip') clipPanel.mark('a');
+      break;
+    case ']':
+      ev.preventDefault();
+      if (state.item?.source !== 'clip') clipPanel.mark('b');
+      break;
+    case 'l':
+    case 'L':
+      nudge(10);
+      break;
+    case 'j':
+    case 'J':
+      nudge(-10);
+      break;
+    case 'ArrowUp':
+      ev.preventDefault();
+      video.muted = false;
+      video.volume = Math.min(1, video.volume + 0.05);
+      volumeInput.value = String(video.volume);
+      updateVolumeIcon();
+      store.set('volume', video.volume);
+      toast(`音量 ${Math.round(video.volume * 100)}%`);
+      break;
+    case 'ArrowDown':
+      ev.preventDefault();
+      video.volume = Math.max(0, video.volume - 0.05);
+      volumeInput.value = String(video.volume);
+      updateVolumeIcon();
+      store.set('volume', video.volume);
+      toast(`音量 ${Math.round(video.volume * 100)}%`);
+      break;
+    case 'm':
+    case 'M':
+      video.muted = !video.muted;
+      updateVolumeIcon();
+      toast(video.muted ? '已静音' : '取消静音');
+      break;
+    case 'f':
+    case 'F':
+      toggleFullscreen();
+      break;
+    case 'c':
+    case 'C':
+      if ((state.item?.subs?.length ?? 0) > 0) {
+        state.subIndex = state.subIndex >= 0 ? -1 : (state.item?.subs?.[0]?.i ?? -1);
+        applySubtitle();
+        renderCcMenu();
+        toast(state.subIndex >= 0 ? '字幕已开启' : '字幕已关闭');
+      } else {
+        toast('这个视频没有外挂字幕');
+      }
+      break;
+    case '<':
+    case ',':
+      applySpeedStep(-1);
+      break;
+    case '>':
+    case '.':
+      applySpeedStep(1);
+      break;
+    case 'Escape':
+      if (!ends.hidden) hideEnds();
+      else if (document.fullscreenElement) void document.exitFullscreen();
+      else if (!ccMenu.hidden || !speedMenu.hidden) closeMenus();
+      else location.href = '/';
+      break;
+    default:
+      if (/^[0-9]$/.test(ev.key) && Number.isFinite(video.duration)) {
+        ev.preventDefault();
+        seekTo((Number(ev.key) / 10) * uiDuration());
+      }
+  }
+}
+
+/** @param {number} dir */
+function applySpeedStep(dir) {
+  const idx = SPEEDS.reduce((best, s, i) => (Math.abs(s - video.playbackRate) < Math.abs(SPEEDS[best] - video.playbackRate) ? i : best), 0);
+  const nextIdx = Math.max(0, Math.min(SPEEDS.length - 1, idx + dir));
+  video.playbackRate = SPEEDS[nextIdx];
+  store.set('speed', video.playbackRate);
+  updateSpeedButton();
+  renderSpeedMenu();
+  toast(`播放速度 ${video.playbackRate}×`);
+}

@@ -1,0 +1,387 @@
+// 媒体库页面：加载 /api/library，渲染"继续观看"与海报墙，本地搜索与排序
+/** @typedef {import('./types.js').Item} Item */
+/** @typedef {import('./types.js').LibraryResponse} LibraryResponse */
+
+import {
+  icon, esc, fmtTime, fmtSize, fmtRemain, epLabel, resolutionLabel,
+  getJSON, postJSON, naturalCompare, store,
+} from './common.js';
+
+/**
+ * @param {string} id
+ * @returns {HTMLElement}
+ */
+const el = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
+
+const els = {
+  q: /** @type {HTMLInputElement} */ (el('q')),
+  sort: /** @type {HTMLSelectElement} */ (el('sort')),
+  grid: el('grid'),
+  empty: el('empty'),
+  chips: el('chips'),
+  stat: el('stat-pill'),
+  scanPill: el('scan-pill'),
+  libCount: el('lib-count'),
+  refresh: el('refresh'),
+  refreshLabel: el('refresh-label'),
+  rail: el('continue-rail'),
+  railTrack: el('continue-track'),
+  railCount: el('continue-count'),
+};
+
+const state = {
+  /** @type {Item[]} */
+  items: [],
+  /** @type {Array<{name: string, path: string}>} */
+  roots: [],
+  scanning: false,
+  progress: { done: 0, total: 0 },
+  error: /** @type {string|null} */ (null),
+  query: '',
+  /** @type {'path'|'recent'|'name'|'duration'|'size'} */
+  sort: 'path',
+  root: 'all',
+  /** @type {number|undefined} */
+  pollTimer: undefined,
+  /** @type {string} */
+  rootsKey: '',
+  /** @type {import('./types.js').TranscodeCaps|null} */
+  caps: null,
+};
+
+void main();
+
+async function main() {
+  const savedSort = store.get('sort', 'path');
+  if (['path', 'recent', 'name', 'duration', 'size'].includes(String(savedSort))) {
+    state.sort = /** @type {any} */ (savedSort);
+  }
+  els.sort.value = state.sort;
+
+  els.q.addEventListener('input', debounce(() => {
+    state.query = els.q.value.trim();
+    renderGrid();
+  }, 110));
+
+  els.sort.addEventListener('change', () => {
+    state.sort = /** @type {any} */ (els.sort.value);
+    store.set('sort', state.sort);
+    renderGrid();
+  });
+
+  els.refresh.addEventListener('click', triggerRescan);
+
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === '/' && document.activeElement !== els.q) {
+      ev.preventDefault();
+      els.q.focus();
+      els.q.select();
+    } else if (ev.key === 'Escape' && document.activeElement === els.q) {
+      els.q.value = '';
+      state.query = '';
+      els.q.blur();
+      renderGrid();
+    }
+  });
+
+  renderSkeletons();
+  await load();
+}
+
+async function load() {
+  try {
+    /** @type {LibraryResponse} */
+    const data = await getJSON('/api/library');
+    state.items = data.items ?? [];
+    state.roots = data.roots ?? [];
+    state.scanning = Boolean(data.scanning);
+    state.progress = data.progress ?? { done: 0, total: 0 };
+    state.error = data.error ?? null;
+    state.caps = data.transcode ?? null;
+    updateChrome();
+
+    if (state.scanning) {
+      if (!state.items.length) renderSkeletons();
+      schedulePoll(900);
+    } else {
+      renderAll();
+    }
+  } catch (err) {
+    els.stat.textContent = '连接失败';
+    els.stat.classList.add('pill--warn');
+    els.stat.title = err instanceof Error ? err.message : String(err);
+    schedulePoll(2500);
+  }
+}
+
+/** @param {number} delay */
+function schedulePoll(delay) {
+  if (state.pollTimer) return;
+  state.pollTimer = window.setTimeout(() => {
+    state.pollTimer = undefined;
+    void load();
+  }, delay);
+}
+
+async function triggerRescan() {
+  els.refresh.classList.add('is-busy');
+  els.refreshLabel.textContent = '重扫中';
+  try {
+    await postJSON('/api/rescan', {});
+    state.scanning = true;
+    updateChrome();
+  } catch {
+    /* 失败时由下一次轮询纠正状态 */
+  }
+  schedulePoll(400);
+}
+
+function updateChrome() {
+  const total = state.items.length;
+  const bytes = state.items.reduce((sum, i) => sum + (i.size ?? 0), 0);
+  els.stat.textContent = total ? `${total} 部 · ${fmtSize(bytes)}` : '媒体库为空';
+  els.stat.classList.toggle('pill--warn', Boolean(state.error));
+  els.stat.title = state.error ?? '';
+
+  els.libCount.textContent = String(total);
+  els.refresh.classList.toggle('is-busy', state.scanning);
+  els.refreshLabel.textContent = state.scanning ? '扫描中' : '重扫';
+
+  if (state.scanning) {
+    els.scanPill.hidden = false;
+    els.scanPill.textContent = `扫描中 ${state.progress.done}/${state.progress.total}`;
+  } else {
+    els.scanPill.hidden = true;
+  }
+}
+
+function renderAll() {
+  renderChips();
+  renderContinueRail();
+  renderGrid();
+}
+
+function renderChips() {
+  // 只有真的有多个来源时筛选才有意义（大部分情况下视频都只在保险箱里）
+  const active = state.roots.filter((r) => state.items.some((i) => i.root === r.name));
+  if (state.root !== 'all' && !active.some((r) => r.name === state.root)) state.root = 'all';
+
+  if (active.length <= 1) {
+    els.chips.hidden = true;
+    els.chips.innerHTML = '';
+    state.rootsKey = '__single__';
+    return;
+  }
+
+  els.chips.hidden = false;
+  const key = active.map((r) => r.name).join('|');
+  if (key === state.rootsKey) {
+    syncChipState();
+    return;
+  }
+  state.rootsKey = key;
+
+  /** @type {Array<{id: string, label: string}>} */
+  const chips = [{ id: 'all', label: '全部' }, ...active.map((r) => ({ id: r.name, label: r.name }))];
+  els.chips.innerHTML = chips
+    .map(
+      (c) =>
+        `<button class="chip" type="button" data-root="${esc(c.id)}" aria-pressed="${c.id === state.root}">${esc(c.label)}</button>`,
+    )
+    .join('');
+
+  els.chips.querySelectorAll('button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.root = btn.dataset.root ?? 'all';
+      syncChipState();
+      renderGrid();
+    });
+  });
+}
+
+function syncChipState() {
+  els.chips.querySelectorAll('button').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.root === state.root));
+  });
+}
+
+function renderContinueRail() {
+  /** @type {Item[]} */
+  const watching = state.items
+    .filter((i) => i.progress && !i.progress.finished && i.progress.position > 10 && (i.progress.duration ?? 0) > 0)
+    .sort((a, b) => (b.progress?.updatedAt ?? 0) - (a.progress?.updatedAt ?? 0))
+    .slice(0, 16);
+
+  if (!watching.length) {
+    els.rail.hidden = true;
+    return;
+  }
+  els.rail.hidden = false;
+  els.railCount.textContent = `${watching.length} 个未看完`;
+  els.railTrack.innerHTML = watching.map((item) => cardHTML(item, 'rail')).join('');
+  attachImageStates(els.railTrack);
+}
+
+function renderGrid() {
+  const list = visibleItems();
+  const scanning = state.scanning && !state.items.length;
+
+  if (scanning) {
+    renderSkeletons();
+    els.empty.hidden = true;
+    return;
+  }
+
+  if (!list.length) {
+    els.grid.innerHTML = '';
+    els.empty.hidden = false;
+    els.empty.innerHTML = emptyHTML();
+    return;
+  }
+
+  els.empty.hidden = true;
+  els.grid.innerHTML = list.map((item) => cardHTML(item, 'grid')).join('');
+  attachImageStates(els.grid);
+}
+
+/** @returns {Item[]} */
+function visibleItems() {
+  const tokens = state.query.toLowerCase().split(/\s+/).filter(Boolean);
+  let list = state.items;
+  if (state.root !== 'all') list = list.filter((i) => i.root === state.root);
+  if (tokens.length) {
+    list = list.filter((item) => {
+      const hay = `${item.title} ${item.rel ?? ''} ${item.name ?? ''}`.toLowerCase();
+      return tokens.every((t) => hay.includes(t));
+    });
+  }
+
+  const arr = [...list];
+  switch (state.sort) {
+    case 'recent':
+      arr.sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0));
+      break;
+    case 'name':
+      arr.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'));
+      break;
+    case 'duration':
+      arr.sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0));
+      break;
+    case 'size':
+      arr.sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
+      break;
+    default:
+      arr.sort((a, b) => naturalCompare(a.rel ?? a.title, b.rel ?? b.title));
+  }
+  return arr;
+}
+
+/**
+ * @param {Item} item
+ * @param {'grid'|'rail'} variant
+ */
+function cardHTML(item, variant) {
+  const p = item.progress;
+  const pct = p && p.duration > 0 ? Math.min(100, (p.position / p.duration) * 100) : 0;
+  const finished = Boolean(p?.finished);
+  const res = resolutionLabel(item.width ?? 0, item.height ?? 0);
+  const ep = epLabel(item.season, item.episode);
+
+  /** @type {string[]} */
+  const meta = [];
+  if (ep) meta.push(ep);
+  if (res) meta.push(res);
+  if (item.source === 'clip') meta.push(`${item.duration > 0 ? fmtTime(item.duration) : ''}`.trim());
+  if (variant === 'rail' && p && p.duration > 0) meta.push(fmtRemain(p.position, p.duration));
+  else if (finished) meta.push('已看完');
+  else if (item.size) meta.push(fmtSize(item.size));
+
+  /** @type {string[]} */
+  const tags = [];
+  if (item.source === 'clip') tags.push(`<span class="badge-tag badge-tag--clip">${icon('scissors')}剪辑</span>`);
+  if (finished) tags.push(`<span class="badge-tag badge-tag--done">${icon('check')}看完</span>`);
+  else if (item.playback === 'no') {
+    tags.push(
+      state.caps?.available
+        ? '<span class="badge-tag badge-tag--auto">可转码</span>'
+        : '<span class="badge-tag badge-tag--warn">编码不支持</span>',
+    );
+  }
+
+  const duration = item.duration > 0 && variant === 'grid'
+    ? `<span class="badge-duration">${fmtTime(item.duration)}</span>`
+    : '';
+  const showProgress = pct > 0.4 && !finished;
+  const progressBar = showProgress
+    ? `<div class="progress-track"><i style="width:${pct.toFixed(2)}%"></i></div>`
+    : '';
+
+  return `<a class="card${variant === 'rail' ? ' card--rail' : ''}" href="/watch/${item.id}" title="${esc(item.rel ?? item.title)}">
+  <div class="thumb">
+    <div class="thumb-fallback">${icon('film')}<span>${esc(item.title)}</span></div>
+    <img src="/thumb/${item.id}?v=${item.mtime ?? 0}" alt="" loading="lazy" decoding="async">
+    ${tags.join('')}
+    ${duration}
+    ${progressBar}
+  </div>
+  <div class="card-body">
+    <div class="card-title">${esc(item.title)}</div>
+    <div class="card-meta">${meta.map((m, i) => (i === 0 ? esc(m) : `<span class="sep">·</span>${esc(m)}`)).join('')}</div>
+  </div>
+</a>`;
+}
+
+/** @param {HTMLElement} root */
+function attachImageStates(root) {
+  root.querySelectorAll('img').forEach((img) => {
+    if (img.dataset.bound === '1') return;
+    img.dataset.bound = '1';
+    const reveal = () => img.classList.add('is-loaded');
+    if (img.complete && img.naturalWidth > 0) {
+      reveal();
+      return;
+    }
+    img.addEventListener('load', reveal, { once: true });
+    img.addEventListener('error', () => {
+      img.style.visibility = 'hidden';
+    }, { once: true });
+  });
+}
+
+function renderSkeletons(count = 12) {
+  els.grid.innerHTML = Array.from(
+    { length: count },
+    () => `<div><div class="skel skel--thumb"></div><div class="skel skel--line"></div><div class="skel skel--line short"></div></div>`,
+  ).join('');
+}
+
+function emptyHTML() {
+  if (state.query || state.root !== 'all') {
+    return `${icon('search')}
+      <h3>没有匹配的视频</h3>
+      <p>试着换个关键词，或切回"全部"媒体库。</p>`;
+  }
+  if (state.error) {
+    return `${icon('alert')}
+      <h3>扫描出错</h3>
+      <p>${esc(state.error)}</p>`;
+  }
+  return `${icon('film')}
+    <h3>还没有视频</h3>
+    <p>打开文件保险箱，把电脑里的视频导进来 —— 导完就会出现在这里，可以直接播。<br>
+    MP4 / MKV / WebM 直接播；AVI、H.265、AC3 这类会自动转码。</p>
+    <a class="btn btn--primary" href="/vault" style="margin-top:16px">去添加视频</a>`;
+}
+
+/**
+ * @param {() => void} fn
+ * @param {number} wait
+ */
+function debounce(fn, wait) {
+  /** @type {number|undefined} */
+  let timer;
+  return () => {
+    if (timer) window.clearTimeout(timer);
+    timer = window.setTimeout(fn, wait);
+  };
+}
