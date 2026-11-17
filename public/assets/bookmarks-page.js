@@ -4,6 +4,7 @@
 /** @typedef {import('./types.js').BookmarkGroup} BookmarkGroup */
 
 import { esc, icon, toast, store } from './common.js';
+import { authStatus, unlock } from './auth.js';
 import {
   loadBookmarks, addBookmark, updateBookmark, removeBookmark, reorderBookmarks, touchBookmark,
   previewBookmark, importBookmarks, hostOf, ago, letterOf, hueOf, glyphHTML, faviconURL, DEFAULT_GROUP,
@@ -155,6 +156,18 @@ async function reload() {
     }
     renderAll();
   } catch (err) {
+    const status = await authStatus(true);
+    if (!status.admin) {
+      dom.stat.textContent = '需要解锁';
+      dom.stat.classList.add('pill--warn');
+      dom.grid.innerHTML = '';
+      dom.empty.hidden = false;
+      dom.emptyTitle.textContent = '收藏需要解锁';
+      dom.emptyText.textContent = '收藏夹里是私人网址，输入管理 PIN 或启动令牌后就能查看。';
+      dom.emptyActions.innerHTML = '<button class="btn btn--primary" id="bmUnlock" type="button">解锁</button>';
+      document.getElementById('bmUnlock')?.addEventListener('click', () => void unlock());
+      return;
+    }
     dom.stat.textContent = '连接失败';
     dom.stat.classList.add('pill--warn');
     dom.grid.innerHTML = '';
