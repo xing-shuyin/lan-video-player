@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fsp from 'node:fs/promises';
-import { parseNfo, mergeNfo, artworkCandidates, findArtwork, readNfo } from '../server/artwork.mjs';
+import { parseNfo, mergeNfo, artworkNames, pickArtwork, pickNfo, findArtwork, readNfo } from '../server/artwork.mjs';
 
 test('parseNfo 取片名、年份、季集', () => {
   const xml = `<?xml version="1.0" encoding="utf-8"?>
@@ -41,11 +41,28 @@ test('mergeNfo：showtitle 覆盖剧名，单集标题不抢戏', () => {
   assert.equal(mergeNfo({ title: 'abc123', year: null, season: null, episode: null }, { title: '真正的片名' }).title, '真正的片名');
 });
 
-test('artworkCandidates 同目录优先于文件夹级', () => {
-  const list = artworkCandidates(path.join('/media', 'Movie.2020.mkv'));
-  assert.equal(list[0], path.join('/media', 'Movie.2020-poster.jpg'));
-  assert.ok(list.some((p) => p.endsWith(path.join('media', 'poster.jpg'))));
-  assert.ok(list.indexOf(path.join('/media', 'Movie.2020.jpg')) < list.indexOf(path.join('/media', 'poster.jpg')));
+test('artworkNames 同目录优先于文件夹级', () => {
+  const list = artworkNames('Movie.2020');
+  assert.equal(list[0], 'Movie.2020-poster.jpg');
+  assert.ok(list.includes('poster.jpg'));
+  assert.ok(list.indexOf('Movie.2020.jpg') < list.indexOf('poster.jpg'));
+});
+
+test('pickArtwork 在目录清单里按优先级选，且保留真实大小写', () => {
+  const files = new Map([
+    ['poster.jpg', 'Poster.JPG'],
+    ['movie.2020.jpg', 'Movie.2020.jpg'],
+  ]);
+  assert.equal(pickArtwork('Movie.2020', files), 'Movie.2020.jpg');
+  assert.equal(pickArtwork('Other', files), 'Poster.JPG');
+  assert.equal(pickArtwork('Other', new Map()), null);
+});
+
+test('pickNfo 优先同名 NFO，其次 movie/tvshow', () => {
+  assert.equal(pickNfo('Show.S01E02', new Map([['show.s01e02.nfo', 'Show.S01E02.nfo']])), 'Show.S01E02.nfo');
+  assert.equal(pickNfo('Show.S01E02', new Map([['tvshow.nfo', 'tvshow.nfo']])), 'tvshow.nfo');
+  assert.equal(pickNfo('Show', new Set(['movie.nfo'])), 'movie.nfo');
+  assert.equal(pickNfo('Show', new Map()), null);
 });
 
 test('findArtwork 按顺序命中第一个存在的文件', async () => {

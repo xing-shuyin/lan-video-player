@@ -5,7 +5,7 @@ import { watch } from 'node:fs';
 import { sha1, Pool } from './util.mjs';
 import { probe } from './ffmpeg.mjs';
 import { parseEntry } from './title.mjs';
-import { findArtwork, readNfo, mergeNfo } from './artwork.mjs';
+import { pickArtwork, pickNfo, parseNfo, mergeNfo } from './artwork.mjs';
 import { inferLanguage, SUB_EXTS, languageLabel } from './subtitles.mjs';
 import { TEXT_SUB_CODECS } from './ffmpeg.mjs';
 import { playbackHint } from './thumbs.mjs';
@@ -228,6 +228,7 @@ export class Library {
 
     await this.#loadMeta();
     sidecarCache.clear();
+    dirFiles.clear();
     videoCountByDir.clear();
 
     /** @type {Array<{absPath:string, relParts:string[], root:string, name:string, ext:string, source?: 'library'|'vault', fixedId?: string}>} */
@@ -349,8 +350,8 @@ export class Library {
     }
 
     const base = entry.name.replace(/\.[^.]+$/, '');
-    const parsed = mergeNfo(parseEntry([...entry.relParts.slice(0, -1), entry.name]), await readNfo(entry.absPath));
-    const artwork = await findArtwork(entry.absPath);
+    const parsed = mergeNfo(parseEntry([...entry.relParts.slice(0, -1), entry.name]), await readNfoCached(entry.absPath));
+    const artwork = artworkCached(entry.absPath);
     const subCandidates = collectSubs(entry.absPath, entry.name);
 
     /** @type {Map<string, number>} */
@@ -422,6 +423,36 @@ export class Library {
 }
 
 /**
+ * 从扫描时缓存的目录清单里取封面，避免每部片都去 stat 几十个候选
+ * @param {string} videoAbsPath
+ * @returns {string|null}
+ */
+function artworkCached(videoAbsPath) {
+  const dir = path.dirname(videoAbsPath);
+  const base = path.basename(videoAbsPath).replace(/\.[^.]+$/, '');
+  const picked = pickArtwork(base, dirFiles.get(dir) ?? new Map());
+  return picked ? path.join(dir, picked) : null;
+}
+
+/**
+ * 读 NFO（同样复用目录清单，只有真的存在才去读文件）
+ * @param {string} videoAbsPath
+ * @returns {Promise<{ title?: string, year?: number, season?: number, episode?: number, showTitle?: string }|null>}
+ */
+async function readNfoCached(videoAbsPath) {
+  const dir = path.dirname(videoAbsPath);
+  const base = path.basename(videoAbsPath).replace(/\.[^.]+$/, '');
+  const picked = pickNfo(base, dirFiles.get(dir) ?? new Map());
+  if (!picked) return null;
+  try {
+    const parsed = parseNfo(await fsp.readFile(path.join(dir, picked), 'utf8'));
+    return Object.keys(parsed).length ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 收集某个视频的外挂字幕
  * @param {string} videoPath
  * @param {string} videoName
@@ -435,6 +466,10 @@ function collectSubs(videoPath, videoName) {
 
 /** @type {Map<string, Array<{abs:string, base:string}>>} */
 const sidecarCache = new Map();
+
+/** 每个目录的文件清单（小写名 → 真实名），一次 readdir 供字幕/海报/NFO 共用 */
+/** @type {Map<string, Map<string, string>>} */
+const dirFiles = new Map();
 
 /**
  * 把目录里的字幕文件挂到视频上：
@@ -511,6 +546,8 @@ async function walk(dir, rootName, relParts, out, visited) {
   const subs = [];
   /** @type {string[]} */
   const subDirs = [];
+  /** @type {Map<string, string>} 小写文件名 → 真实名，供海报/NFO 查找复用 */
+  const names = new Map();
   let videoCount = 0;
 
   for (const e of entries) {
@@ -522,6 +559,7 @@ async function walk(dir, rootName, relParts, out, visited) {
       continue;
     }
     if (!e.isFile() && !e.isSymbolicLink()) continue;
+    names.set(e.name.toLowerCase(), e.name);
     const ext = path.extname(e.name).toLowerCase();
     if (VIDEO_EXTS.has(ext)) {
       videoCount++;
@@ -532,6 +570,7 @@ async function walk(dir, rootName, relParts, out, visited) {
   }
 
   sidecarCache.set(dir, subs);
+  dirFiles.set(dir, names);
   videoCountByDir.set(dir, videoCount);
 
   for (const name of subDirs) {

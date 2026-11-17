@@ -1,50 +1,71 @@
 // 本地海报与 NFO：不联网，只读媒体目录里已有的 .nfo / poster.jpg（Kodi / Jellyfin / Emby 的常见约定）。
 // 命中就用它当封面、用 NFO 里的片名与季集号，避免把 `Movie.2020.1080p.WEB-DL.x264-GRP` 直接糊在墙上。
+//
+// 性能约定：扫描时目录内容已经读过一遍，所以这里的主要 API 只做「在已知文件名集合里挑一个」，
+// 不额外 stat。findArtwork / readNfo 是给没有目录缓存的调用方准备的薄封装。
 import path from 'node:path';
 import fsp from 'node:fs/promises';
 
 /** 可作为封面的图片扩展名（按优先级） */
 const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp'];
 
-/** 文件夹级封面文件名（按优先级） */
+/** 文件夹级封面名（按优先级） */
 const FOLDER_NAMES = ['poster', 'folder', 'cover', 'fanart'];
 
+/** 同名前缀（按优先级） */
+const BASE_SUFFIXES = ['-poster', '.poster', '', '-thumb', '.thumb'];
+
 /**
- * 列出候选封面路径（同目录优先，其次文件夹级），不含存在性判断
- * @param {string} videoAbsPath
+ * 候选封面文件名（不含目录），按优先级排列
+ * @param {string} base 视频文件名去掉扩展名
  * @returns {string[]}
  */
-export function artworkCandidates(videoAbsPath) {
-  const dir = path.dirname(videoAbsPath);
-  const base = path.basename(videoAbsPath).replace(/\.[^.]+$/, '');
+export function artworkNames(base) {
   /** @type {string[]} */
   const out = [];
-
-  // 1. 同名海报：Movie-poster.jpg / Movie.jpg / Movie.tbn
-  for (const suffix of ['-poster', '.poster', '', '-thumb', '.thumb']) {
-    for (const ext of IMAGE_EXTS) out.push(path.join(dir, `${base}${suffix}${ext}`));
+  for (const suffix of BASE_SUFFIXES) {
+    for (const ext of IMAGE_EXTS) out.push(`${base}${suffix}${ext}`);
   }
-  out.push(path.join(dir, `${base}.tbn`));
-
-  // 2. 文件夹海报：poster.jpg / folder.jpg …
+  out.push(`${base}.tbn`);
   for (const name of FOLDER_NAMES) {
-    for (const ext of IMAGE_EXTS) out.push(path.join(dir, `${name}${ext}`));
+    for (const ext of IMAGE_EXTS) out.push(`${name}${ext}`);
   }
   return out;
 }
 
 /**
- * 找第一个真实存在的封面
- * @param {string} videoAbsPath
- * @returns {Promise<string|null>}
+ * 在「目录里已有的文件名」中挑一个封面。
+ * @param {string} base 视频文件名去掉扩展名
+ * @param {Map<string, string>|Set<string>} files 小写名 → 真实名（Set 时视为大小写已一致）
+ * @returns {string|null} 真实文件名
  */
-export async function findArtwork(videoAbsPath) {
-  for (const candidate of artworkCandidates(videoAbsPath)) {
-    try {
-      const stat = await fsp.stat(candidate);
-      if (stat.isFile() && stat.size > 0) return candidate;
-    } catch {
-      /* 不存在，继续 */
+export function pickArtwork(base, files) {
+  for (const name of artworkNames(base)) {
+    const key = name.toLowerCase();
+    if (files instanceof Map) {
+      const actual = files.get(key);
+      if (actual) return actual;
+    } else if (files.has(key)) {
+      return name;
+    }
+  }
+  return null;
+}
+
+/**
+ * 在目录清单里挑 NFO：`<文件名>.nfo` → `movie.nfo` → `tvshow.nfo`
+ * @param {string} base
+ * @param {Map<string, string>|Set<string>} files
+ * @returns {string|null}
+ */
+export function pickNfo(base, files) {
+  for (const name of [`${base}.nfo`, 'movie.nfo', 'tvshow.nfo']) {
+    const key = name.toLowerCase();
+    if (files instanceof Map) {
+      const actual = files.get(key);
+      if (actual) return actual;
+    } else if (files.has(key)) {
+      return name;
     }
   }
   return null;
@@ -113,31 +134,6 @@ export function parseNfo(xml) {
 }
 
 /**
- * 读同目录的 NFO：先找 `<文件名>.nfo`，再找 `movie.nfo` / `tvshow.nfo`
- * @param {string} videoAbsPath
- * @returns {Promise<{ title?: string, year?: number, season?: number, episode?: number, showTitle?: string }|null>}
- */
-export async function readNfo(videoAbsPath) {
-  const dir = path.dirname(videoAbsPath);
-  const base = path.basename(videoAbsPath).replace(/\.[^.]+$/, '');
-  const candidates = [
-    path.join(dir, `${base}.nfo`),
-    path.join(dir, 'movie.nfo'),
-    path.join(dir, 'tvshow.nfo'),
-  ];
-  for (const file of candidates) {
-    try {
-      const xml = await fsp.readFile(file, 'utf8');
-      const parsed = parseNfo(xml);
-      if (Object.keys(parsed).length) return parsed;
-    } catch {
-      /* 不存在或读不动，继续 */
-    }
-  }
-  return null;
-}
-
-/**
  * 把 NFO 里的信息合并到从文件名推断出的结果上。
  * 规则：单集 NFO 的 title 只有在文件名推断不出季集时才覆盖（避免把单集标题当成剧名），
  * showtitle 永远优先（它就是剧名）。
@@ -154,4 +150,54 @@ export function mergeNfo(parsed, nfo) {
   // 没有剧名但有单集标题、且文件名解析不出季集时，说明这是单集 NFO，用它当片名更可读
   if (!nfo.showTitle && nfo.title && out.episode == null) out.title = nfo.title;
   return out;
+}
+
+/**
+ * 读目录清单（小写名 → 真实名）
+ * @param {string} dir
+ * @returns {Promise<Map<string, string>>}
+ */
+async function readDirNames(dir) {
+  /** @type {Map<string, string>} */
+  const out = new Map();
+  try {
+    for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
+      if (entry.isFile() || entry.isSymbolicLink()) out.set(entry.name.toLowerCase(), entry.name);
+    }
+  } catch {
+    /* 目录读不到就当作空 */
+  }
+  return out;
+}
+
+/**
+ * 找第一个真实存在的封面（没有目录缓存时用；扫描流程请用 pickArtwork）
+ * @param {string} videoAbsPath
+ * @returns {Promise<string|null>}
+ */
+export async function findArtwork(videoAbsPath) {
+  const dir = path.dirname(videoAbsPath);
+  const base = path.basename(videoAbsPath).replace(/\.[^.]+$/, '');
+  const names = await readDirNames(dir);
+  const picked = pickArtwork(base, names);
+  return picked ? path.join(dir, picked) : null;
+}
+
+/**
+ * 读同目录的 NFO（没有目录缓存时用；扫描流程请用 pickNfo）
+ * @param {string} videoAbsPath
+ * @returns {Promise<{ title?: string, year?: number, season?: number, episode?: number, showTitle?: string }|null>}
+ */
+export async function readNfo(videoAbsPath) {
+  const dir = path.dirname(videoAbsPath);
+  const base = path.basename(videoAbsPath).replace(/\.[^.]+$/, '');
+  const names = await readDirNames(dir);
+  const picked = pickNfo(base, names);
+  if (!picked) return null;
+  try {
+    const parsed = parseNfo(await fsp.readFile(path.join(dir, picked), 'utf8'));
+    return Object.keys(parsed).length ? parsed : null;
+  } catch {
+    return null;
+  }
 }
