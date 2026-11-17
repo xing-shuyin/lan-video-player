@@ -5,7 +5,7 @@
 > 估时按 1 人日 = 6 小时有效编码，含自测，不含返工
 >
 > **实施状态（2026-11）**：P0–P3 已完成；P4.1（内嵌字幕）、P4.2（多音轨）、P4.3 本地部分（海报/NFO）已完成。
-> 测试：33 个单元用例 + 47 项 HTTP 冒烟（`npm run verify`）。
+> 测试：36 个单元用例 + 47 项 HTTP 冒烟（`npm run verify`）。
 > 实际落地与计划的差异见文末「实施记录」。
 
 ---
@@ -401,4 +401,6 @@ P0–P3 合计约 **18.5 人日**，其中 P0+P1 一周内可落地。
 - T4.3 刮削（**部分完成**）：先做了零网络的本地一半——`server/artwork.mjs` 读同目录/文件夹级海报
   （`poster/folder/cover/fanart` + `<片名>-poster`）与 `.nfo`（`title/showtitle/year/season/episode`），
   命中时 `/thumb` 直接回原图、标题用 NFO 覆盖文件名推断。**TMDB 联网刮削仍未做**（需要 Key、涉及外网与匹配纠错）。
-- 未开始：T4.4 保险箱加密、T4.5 HTTPS+PWA、T4.6 ABR（继续建议不做）、T4.7 雪碧图。
+- T4.5 HTTPS（**部分完成**）：`scripts/gen-cert.mjs` 用 openssl 生成本地 CA + 服务器证书（SAN 含本机所有 IPv4），
+  `server/tls.mjs` 校验有效期与地址覆盖，`--https` 起双监听（HTTP 保留）。**PWA（manifest + Service Worker）未做**。
+- 未开始：T4.4 保险箱加密、T4.6 ABR（继续建议不做）、T4.7 雪碧图。

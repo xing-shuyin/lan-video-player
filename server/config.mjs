@@ -9,7 +9,8 @@ export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.
 export const DEFAULT_MEDIA_DIR = path.join(PROJECT_ROOT, 'media');
 
 /** @typedef {{ name: string, path: string }} Root */
-/** @typedef {{ port: number, host: string, roots: Root[], usingDefaultMedia: boolean, dataDir: string, cacheDir: string, vaultDir: string, thumbWidth: number, probeConcurrency: number, thumbConcurrency: number, rescanMinutes: number, watchFs: boolean, maxUploadMB: number, trashDays: number, configPath: string|null }} Config */
+/** @typedef {{ cert: string, key: string, port: number }} HttpsConfig */
+/** @typedef {{ port: number, host: string, roots: Root[], usingDefaultMedia: boolean, dataDir: string, cacheDir: string, vaultDir: string, thumbWidth: number, probeConcurrency: number, thumbConcurrency: number, rescanMinutes: number, watchFs: boolean, maxUploadMB: number, trashDays: number, https: HttpsConfig|null, configPath: string|null }} Config */
 
 const DEFAULTS = {
   port: 8080,
@@ -25,6 +26,7 @@ const DEFAULTS = {
   watchFs: true,
   maxUploadMB: 8192,
   trashDays: 30,
+  httpsPort: 8443,
 };
 
 /**
@@ -101,6 +103,23 @@ export async function loadConfig(argv = process.argv.slice(2)) {
     throw new Error(`端口无效：${cli.port ?? fileCfg.port}`);
   }
 
+  /** @type {HttpsConfig|null} */
+  let https = null;
+  const wantHttps = Boolean(cli.https || cli.cert || cli.key || fileCfg.https);
+  if (wantHttps) {
+    const fileHttps = fileCfg.https && typeof fileCfg.https === 'object' ? fileCfg.https : {};
+    const cert = path.resolve(PROJECT_ROOT, cli.cert ?? fileHttps.cert ?? path.join('.certs', 'fullchain.pem'));
+    const key = path.resolve(PROJECT_ROOT, cli.key ?? fileHttps.key ?? path.join('.certs', 'cert-key.pem'));
+    const httpsPort = toPosInt(cli.httpsPort ?? fileHttps.port, DEFAULTS.httpsPort);
+    for (const [label, target] of [['证书', cert], ['私钥', key]]) {
+      const ok = await fsp.access(target).then(() => true, () => false);
+      if (!ok) {
+        throw new Error(`HTTPS ${label}不存在：${target}\n  先生成一张本地证书：npm run cert`);
+      }
+    }
+    https = { cert, key, port: httpsPort };
+  }
+
   return {
     port,
     host: cli.host ?? fileCfg.host ?? DEFAULTS.host,
@@ -116,6 +135,7 @@ export async function loadConfig(argv = process.argv.slice(2)) {
     watchFs: fileCfg.watchFs !== false,
     maxUploadMB: toPosInt(fileCfg.maxUploadMB, DEFAULTS.maxUploadMB),
     trashDays: toPosInt(fileCfg.trashDays, DEFAULTS.trashDays),
+    https,
     configPath: found ? configPath : null,
   };
 }
@@ -133,7 +153,7 @@ function toPosInt(value, fallback) {
  * @param {string[]} argv
  */
 function parseArgs(argv) {
-  /** @type {{ roots: string[], port?: string, host?: string, config?: string, help: boolean }} */
+  /** @type {{ roots: string[], port?: string, host?: string, config?: string, help: boolean, https?: boolean, cert?: string, key?: string, httpsPort?: string }} */
   const out = { roots: [], help: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -163,6 +183,18 @@ function parseArgs(argv) {
       case '-c':
         out.config = value(key);
         break;
+      case '--https':
+        out.https = true;
+        break;
+      case '--cert':
+        out.cert = value(key);
+        break;
+      case '--key':
+        out.key = value(key);
+        break;
+      case '--https-port':
+        out.httpsPort = value(key);
+        break;
       case '--help':
       case '-h':
         out.help = true;
@@ -186,9 +218,14 @@ function printHelp() {
   -p, --port <端口>     监听端口（默认 8080，被占用时自动顺延）
       --host <地址>     监听地址（默认 0.0.0.0，即局域网可访问）
   -c, --config <文件>   指定配置文件（默认 ./config.json）
+      --https           启用 HTTPS（默认读 .certs/fullchain.pem + cert-key.pem）
+      --cert <文件>     自定义证书路径
+      --key <文件>      自定义私钥路径
+      --https-port <端口>  HTTPS 监听端口（默认 8443）
   -h, --help            显示帮助
 
 示例：
   node server/index.mjs --root "D:\\\\Movies" --root "E:\\\\TV" --port 9000
+  node scripts/gen-cert.mjs && npm start -- --https
 `);
 }

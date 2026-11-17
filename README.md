@@ -19,6 +19,7 @@
 - **文件保险箱**：导入用的是"移动"——视频进入服务后，原位置的文件会被移走并隐藏（资源管理器默认看不见），只会出现在这个网页里
 - **管理权限**：删除、改名、保险箱、收藏、上传默认需要管理令牌或 PIN；同一 Wi-Fi 下的访客只能看和播
 - **扫码 / 分享**：首页出二维码，手机一扫就打开；播放页可以生成带有效期的分享链接（可禁止下载）
+- **HTTPS 可选**：`npm run cert` 生成一张覆盖本机地址的本地 CA 证书，`--https` 开启；HTTP 同时保留
 - **备份**：书签、剪辑、进度、档案一键导出/导入 JSON；随时迁移到另一台机器
 - **网站收藏**：顶栏下方一条常驻书签栏 + `⌘K` 搜索面板；`/bookmarks` 里分组、排序、导入浏览器书签。图标由服务端抓取缓存，抓不到就用域名首字母兜底
 
@@ -75,6 +76,30 @@ npm start -- --root "D:\Movies" --root "E:\Media\TV"
 手机连同一个 Wi-Fi，打开 `http://192.168.0.111:8080` 即可。
 
 > Windows 首次运行时如果弹出防火墙提示，记得勾选**专用网络**允许访问，否则手机连不上。
+
+### 想用 HTTPS（可选）
+
+默认是 HTTP，局域网里用着没问题。想要 HTTPS（比如为了手机端剪贴板、以后装成 PWA）就生成一张本地证书：
+
+```bash
+npm run cert          # 生成 .certs/：一个本地 CA + 一张覆盖本机所有 IPv4 的服务器证书
+npm start -- --https  # HTTPS 监听 8443，HTTP 8080 同时保留（旧设备不用改地址）
+```
+
+为什么是两层证书：手机要「信任」一张证书，它得是 CA；而服务器证书不能是 CA。
+所以生成一个只存在本机的 CA，用它签服务器证书 —— 把 `ca.pem` 装到设备上**一次**，之后所有局域网地址都不再报警告。
+
+```
+.certs/ca.pem            装到手机/平板上（安装步骤生成完会打印）
+.certs/cert.pem          服务器证书
+.certs/cert-key.pem      私钥（.certs/ 已在 .gitignore 里）
+.certs/fullchain.pem     叶证书 + CA（启动用这个）
+```
+
+- 证书会自动收集本机局域网 IPv4；漏了就 `npm run cert -- --host 10.0.0.9` 重新生成
+- 启动时会校验：过期、没生效、没覆盖某个地址 —— 前两个直接拒绝启动，最后一个只警告并列出缺哪些
+- 用自己的证书：`npm start -- --https --cert /path/cert.pem --key /path/key.pem`，或 `config.json` 里写 `"https": { "cert": "…", "key": "…", "port": 8443 }`
+- 没装 CA 的设备访问不了；装 CA 之前浏览器会拦截一个自签证书警告
 
 ### 管理权限
 
@@ -476,6 +501,7 @@ server/
   datastore.mjs   版本化 JSON：原子写、损坏备份、迁移链
   auth.mjs        管理令牌 / PIN / cookie 校验
   qr.mjs          二维码 SVG（vendored qrcode-generator）
+  tls.mjs         HTTPS 证书校验（SAN 覆盖、有效期）
   vault.mjs       文件保险箱（移动+隐藏、清单、监视目录）
   bookmarks.mjs   网站收藏（JSON 存储、抓标题与图标、书签 HTML 导入）
   fsbrowse.mjs    本地目录浏览（只列目录和视频）
@@ -486,6 +512,7 @@ public/
   vault.html      文件保险箱
   bookmarks.html  收藏夹（分组 / 搜索 / 拖动排序 / 导入）
   assets/         原生 JS，无构建步骤
+scripts/gen-cert.mjs  本地 CA + 服务器证书（调用 openssl）
   vendor/         hls.js（按需加载，Apache-2.0）+ qrcode-generator（MIT）
 ```
 
@@ -520,7 +547,7 @@ public/
 - 自适应码率（按网速在多档之间自动切换；局域网带宽通常不是瓶颈，优先级低）
 - 海报与元数据刮削（TMDB / 本地 NFO，建议做成可选）
 - 保险箱加密存储（密码派生密钥 + AES-256-GCM；与“零拷贝/秒开”有冲突）
-- HTTPS + PWA 安装（自签证书；解锁剪贴板 API 与 Service Worker）
+- PWA 安装（HTTPS 已支持，还差 manifest + Service Worker）
 
 已经做完的：剧集聚合、剧集感知连播、观看档案、手机手势/锁屏控制、本地字幕上传、
 内嵌字幕抽取、多音轨切换、剪辑字幕与导出、浏览器上传、目录即时发现、管理令牌/PIN、

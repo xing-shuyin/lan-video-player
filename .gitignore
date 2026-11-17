@@ -10,3 +10,6 @@ config.json
 *.log
 .DS_Store
 Thumbs.db
+
+# 本地自签证书（含私钥，绝不入库）
+.certs/

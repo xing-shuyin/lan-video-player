@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 局域网视频播放器 —— HTTP 服务入口
 import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import fsp from 'node:fs/promises';
@@ -29,6 +30,7 @@ import { LocalSubs } from './localsubs.mjs';
 import { Auth } from './auth.mjs';
 import { qrSvg } from './qr.mjs';
 import { writeJsonAtomic } from './datastore.mjs';
+import { loadTls, describeCert } from './tls.mjs';
 
 const PUBLIC_DIR = path.join(PROJECT_ROOT, 'public');
 
@@ -115,7 +117,11 @@ void library.startScan().then(() => {
 });
 
 // ── 路由 ──────────────────────────────────────────────────────
-const server = http.createServer((req, res) => {
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+function onRequest(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   handle(req, res).catch((err) => {
@@ -123,12 +129,19 @@ const server = http.createServer((req, res) => {
     if (!res.headersSent) sendStatus(res, 500, '服务器内部错误');
     else res.destroy();
   });
-});
+}
+
+const server = http.createServer(onRequest);
 
 // 浏览器会复用空闲连接；服务端先关闭会造成偶发 "Failed to fetch"，
 // 因此把 keep-alive 抬到 65s（高于浏览器侧的 60s 空闲阈值）。
-server.keepAliveTimeout = 65_000;
-server.headersTimeout = 66_000;
+for (const listener of [server]) {
+  listener.keepAliveTimeout = 65_000;
+  listener.headersTimeout = 66_000;
+}
+
+/** @type {https.Server|null} */
+let httpsServer = null;
 
 /**
  * @param {http.IncomingMessage} req
@@ -1763,7 +1776,25 @@ function safeDecode(value) {
 // ── 启动 ──────────────────────────────────────────────────────
 
 const port = await listenWithFallback(config.port, config.host);
-printBanner(port);
+
+/** @type {{ port: number, info: import('./tls.mjs').CertInfo, missing: string[] }|null} */
+let tls = null;
+if (config.https) {
+  try {
+    const loaded = await loadTls(config.https, ['127.0.0.1', ...lanAddresses().map((a) => a.address)]);
+    httpsServer = https.createServer(loaded.options, onRequest);
+    httpsServer.keepAliveTimeout = 65_000;
+    httpsServer.headersTimeout = 66_000;
+    const httpsPort = await listenWith(httpsServer, config.https.port, config.host);
+    tls = { port: httpsPort, info: loaded.info, missing: loaded.missing };
+  } catch (err) {
+    console.error(`\n✗ HTTPS 启动失败：${err instanceof Error ? err.message : err}`);
+    console.error('  生成一张本地证书：npm run cert\n  或去掉 --https 用普通 HTTP 启动\n');
+    process.exit(1);
+  }
+}
+
+printBanner(port, tls);
 void cleanupStorage();
 
 if (config.rescanMinutes > 0) {
@@ -1783,22 +1814,32 @@ if (config.rescanMinutes > 0) {
  * @param {string} host
  */
 async function listenWithFallback(start, host) {
+  return listenWith(server, start, host);
+}
+
+/**
+ * 在指定 server 上监听，端口被占用时往后顺延
+ * @param {http.Server} target
+ * @param {number} start
+ * @param {string} host
+ */
+async function listenWith(target, start, host) {
   for (let offset = 0; offset < 20; offset++) {
     const candidate = start + offset;
     const ok = await new Promise((resolve, reject) => {
       /** @param {NodeJS.ErrnoException} err */
       const onError = (err) => {
-        server.off('listening', onListening);
+        target.off('listening', onListening);
         if (err.code === 'EADDRINUSE' || err.code === 'EACCES') resolve(false);
         else reject(err);
       };
       const onListening = () => {
-        server.off('error', onError);
+        target.off('error', onError);
         resolve(true);
       };
-      server.once('error', onError);
-      server.once('listening', onListening);
-      server.listen(candidate, host);
+      target.once('error', onError);
+      target.once('listening', onListening);
+      target.listen(candidate, host);
     });
     if (ok) {
       if (offset > 0) console.log(`端口 ${start} 被占用，已改用 ${candidate}`);
@@ -1810,18 +1851,34 @@ async function listenWithFallback(start, host) {
 
 /**
  * @param {number} port
+ * @param {{ port: number, info: import('./tls.mjs').CertInfo, missing: string[] }|null} [tls]
  */
-function printBanner(port) {
+function printBanner(port, tls = null) {
   const lan = lanAddresses();
   // 优先展示真实局域网地址（192.168 / 10 / 172.16–31），避免 VPN 虚拟网卡排在前面
   const preferred =
     lan.find((a) => /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(a.address)) ?? lan[0];
+  const scheme = tls ? 'https' : 'http';
+  const mainPort = tls ? tls.port : port;
   const lines = [
     '',
-    '  ▶ 局域网视频播放器已启动',
+    `  ▶ 局域网视频播放器已启动${tls ? '（HTTPS）' : ''}`,
     '',
-    `    本机      http://127.0.0.1:${port}`,
-    ...lan.map((a) => `    局域网    http://${a.address}:${port}   (${a.name})`),
+    `    本机      ${scheme}://127.0.0.1:${mainPort}`,
+    ...lan.map((a) => `    局域网    ${scheme}://${a.address}:${mainPort}   (${a.name})`),
+  ];
+  if (tls) {
+    lines.push(
+      '',
+      `    证书      ${describeCert(tls.info)}`,
+      `    本地 CA   ${path.join('.certs', 'ca.pem')}  （装到手机/平板上一次就不再报警告）`,
+    );
+    if (tls.missing.length) {
+      lines.push(`    ⚠ 证书没覆盖：${tls.missing.join(', ')} —— 用这些地址打开会报错，重新生成时加 --host`);
+    }
+    lines.push(`    HTTP      http://127.0.0.1:${port}（保留着，旧设备不用换地址）`);
+  }
+  lines.push(
     '',
     `    媒体库    ${config.roots[0] ? config.roots[0].path : '（无）'}${config.roots[0] && config.roots[0].name !== path.basename(config.roots[0].path) ? `   (${config.roots[0].name})` : ''}`,
     ...config.roots.slice(1).map((r) => `              ${r.path}   (${r.name})`),
@@ -1831,14 +1888,14 @@ function printBanner(port) {
     ...(auth.hasPin()
       ? ['    管理入口  已启用 PIN（在网页顶栏点锁图标解锁）']
       : [
-          `    管理链接  ${preferred ? `http://${preferred.address}:${port}` : `http://127.0.0.1:${port}`}/?token=${auth.token}`,
+          `    管理链接  ${preferred ? `${scheme}://${preferred.address}:${mainPort}` : `${scheme}://127.0.0.1:${mainPort}`}/?token=${auth.token}`,
           '              打开一次即可，之后浏览器会记住（30 天）',
         ]),
     '',
     '    手机 / 电视 / 平板连同一个 Wi-Fi，用浏览器打开上面的局域网地址即可。',
     '    按 Ctrl+C 退出。',
     '',
-  ];
+  );
   console.log(lines.join('\n'));
 }
 
@@ -1861,6 +1918,7 @@ for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM'])) {
     shuttingDown = true;
     console.log('\n正在保存播放进度…');
     server.close();
+    httpsServer?.close();
     transcoder.shutdown();
     encoder.shutdown();
     vault.shutdown();
