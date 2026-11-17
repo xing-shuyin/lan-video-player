@@ -815,6 +815,17 @@ function bindGlobalEvents() {
   );
   bindGestures();
 
+  // 把字幕文件直接拖到画面里也能挂上
+  stage.addEventListener('dragover', (ev) => {
+    if (Array.from(ev.dataTransfer?.types ?? []).includes('Files')) ev.preventDefault();
+  });
+  stage.addEventListener('drop', (ev) => {
+    const file = ev.dataTransfer?.files?.[0];
+    if (!file || !/\.(srt|ass|ssa|vtt)$/i.test(file.name)) return;
+    ev.preventDefault();
+    void uploadSubtitle(file);
+  });
+
   $('clipBtn').addEventListener('click', () => {
     if (state.item?.source === 'clip') {
       toast('剪辑里不能再剪，先打开原片');

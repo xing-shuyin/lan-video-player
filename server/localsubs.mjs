@@ -2,6 +2,7 @@
 // 与目录里的外挂字幕分开存：媒体文件改名不影响它，缓存目录清空也不会丢。
 import path from 'node:path';
 import fsp from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { readVersioned, writeJsonAtomic } from './datastore.mjs';
 import { toVttText, inferLanguage } from './subtitles.mjs';
@@ -63,14 +64,16 @@ export class LocalSubs {
    */
   listFor(itemId) {
     const entries = this.#items.get(itemId) ?? [];
-    return entries.map((e) => ({
-      absPath: path.join(this.#dir, itemId, e.file),
-      label: e.label,
-      lang: e.lang,
-      ext: path.extname(e.file).toLowerCase(),
-      key: `local:${e.id}`,
-      source: /** @type {'local'} */ ('local'),
-    }));
+    return entries
+      .map((e) => ({
+        absPath: path.join(this.#dir, itemId, e.file),
+        label: e.label,
+        lang: e.lang,
+        ext: path.extname(e.file).toLowerCase(),
+        key: `local:${e.id}`,
+        source: /** @type {'local'} */ ('local'),
+      }))
+      .filter((sub) => existsSync(sub.absPath));
   }
 
   /** @param {string} itemId @param {string} id */

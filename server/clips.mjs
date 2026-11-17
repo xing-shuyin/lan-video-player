@@ -606,7 +606,7 @@ export class Clips {
     try {
       await fsp.mkdir(path.dirname(this.#file), { recursive: true });
       const tmp = `${this.#file}.tmp`;
-      await fsp.writeFile(tmp, JSON.stringify({ clips: this.#list }, null, 1), 'utf8');
+      await fsp.writeFile(tmp, JSON.stringify({ _v: 1, clips: this.#list }, null, 1), 'utf8');
       await fsp.rename(tmp, this.#file);
     } catch (err) {
       console.warn('[clips] 保存失败:', err instanceof Error ? err.message : err);
