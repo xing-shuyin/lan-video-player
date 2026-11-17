@@ -31,6 +31,8 @@ import { Auth } from './auth.mjs';
 import { qrSvg } from './qr.mjs';
 import { writeJsonAtomic } from './datastore.mjs';
 import { loadTls, describeCert } from './tls.mjs';
+import { NjavIndex } from './njav.mjs';
+import { createNjavApi } from './njav-api.mjs';
 
 const PUBLIC_DIR = path.join(PROJECT_ROOT, 'public');
 
@@ -104,6 +106,11 @@ function scheduleRescan() {
 const bookmarks = new Bookmarks({ dataDir: config.dataDir, cacheDir: config.cacheDir });
 await bookmarks.load();
 console.log(`[bookmarks] 收藏 ${bookmarks.list().length} 条`);
+
+// 在线片源：索引只在需要时读，空文件也能启动
+const njavIndex = await new NjavIndex().load();
+const njavApi = createNjavApi(njavIndex);
+if (njavIndex.size) console.log(`[njav] 在线片源索引 ${njavIndex.size} 条（${njavIndex.sourceList().length} 个来源）`);
 
 await progress.load();
 await profiles.load();
@@ -228,6 +235,14 @@ async function handle(req, res) {
     }
   }
   if (pathname === '/api/favicon') return apiFavicon(req, res, url);
+
+  // 在线片源
+  if (pathname === '/api/njav/status') return njavApi.status(res);
+  if (pathname === '/api/njav/search') return njavApi.search(res, url);
+  if (pathname === '/api/njav/stream') return njavApi.stream(res, url);
+  if (pathname === '/api/njav/index' && method === 'POST') return njavApi.indexStart(req, res);
+  if (pathname === '/api/njav/job') return njavApi.job(res);
+  if (pathname === '/njav/hls') return njavApi.hls(req, res, url);
   if (pathname.startsWith('/api/item/')) {
     const rest = pathname.slice('/api/item/'.length);
     const slash = rest.indexOf('/');
@@ -335,6 +350,9 @@ function needsAdmin(method, pathname) {
       pathname.startsWith('/api/vault') ||
       pathname.startsWith('/api/fs/') ||
       pathname.startsWith('/api/bookmarks') ||
+      // 在线片源会拿服务端 IP 去请求外部站点，不给访客白嫖
+      pathname.startsWith('/api/njav') ||
+      pathname.startsWith('/njav/hls') ||
       pathname === '/api/export'
     );
   }
@@ -1647,6 +1665,8 @@ async function serveStatic(req, res, pathname) {
   else if (rel === 'vault' || rel.startsWith('vault/')) rel = 'vault.html';
   else if (rel === 'bookmarks' || rel.startsWith('bookmarks/')) rel = 'bookmarks.html';
   else if (rel === 'series' || rel.startsWith('series/')) rel = 'series.html';
+  else if (rel === 'njav-watch' || rel.startsWith('njav-watch/')) rel = 'njav-watch.html';
+  else if (rel === 'njav' || rel.startsWith('njav/')) rel = 'njav.html';
 
   const abs = path.resolve(PUBLIC_DIR, rel);
   if (abs !== PUBLIC_DIR && !abs.startsWith(PUBLIC_DIR + path.sep)) {

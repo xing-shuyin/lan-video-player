@@ -362,7 +362,7 @@ async function main() {
     check('导入备份成功', imported.ok, `实际 ${imported.status}`);
 
     // ── 页面可访问 ───────────────────────────────────────────
-    for (const page of ['/', '/vault', '/bookmarks', '/series/abc123']) {
+    for (const page of ['/', '/vault', '/bookmarks', '/series/abc123', '/njav', '/njav-watch']) {
       const res = await fetch(base + page);
       check(`页面 ${page} 可访问`, res.ok && (res.headers.get('content-type') ?? '').includes('text/html'), `实际 ${res.status}`);
       await res.arrayBuffer();
