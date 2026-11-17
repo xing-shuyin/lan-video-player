@@ -72,7 +72,10 @@
     <section class="pane">
       <div class="pane-head">
         <h2>保险箱内容</h2>
-        <span class="muted" id="vaultMeta">—</span>
+        <div class="pane-actions">
+          <span class="muted" id="vaultMeta">—</span>
+          <button class="btn" id="vaultUpload" type="button">上传到保险箱</button>
+        </div>
       </div>
       <div class="vault-grid" id="vaultList"></div>
       <div class="state" id="vaultEmpty" hidden>
@@ -113,8 +116,10 @@
   </div>
 </div>
 
+<div class="upload-panel" id="uploadPanel" hidden></div>
 <div class="toast-stack" id="toasts"></div>
 
+<script type="module" src="/assets/auth.js"></script>
 <script type="module" src="/assets/vault.js"></script>
 </body>
 </html>

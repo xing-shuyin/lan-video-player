@@ -4,6 +4,8 @@
 
 import { icon, esc, fmtSize, getJSON, postJSON, store } from './common.js';
 import { mountBookmarksBar } from './bookmarks-bar.js';
+import { authStatus, unlock } from './auth.js';
+import { createUploader, enableDropZone } from './upload.js';
 
 /**
  * @param {string} id
@@ -64,6 +66,14 @@ void mountBookmarksBar();
 
 async function boot() {
   bind();
+  const uploader = createUploader({
+    panel: $('uploadPanel'),
+    root: () => 'vault',
+    notify: (message) => toast(message),
+    onDone: () => { void loadVault(); },
+  });
+  uploader.bind($('vaultUpload'));
+  enableDropZone(uploader);
   try {
     const data = await getJSON('/api/fs/drives');
     state.drives = data.drives ?? [];
@@ -240,6 +250,14 @@ async function loadVault() {
     renderVault();
     renderWatch();
   } catch (err) {
+    const status = await authStatus(true);
+    if (!status.admin) {
+      els.vaultStat.textContent = '需要解锁';
+      els.vaultMeta.textContent = '需要解锁';
+      els.vaultList.innerHTML = `<div class="state"><p>保险箱里的内容需要管理权限才能查看。</p><button class="btn btn--primary" id="vaultUnlock" type="button">输入 PIN / 令牌解锁</button></div>`;
+      document.getElementById('vaultUnlock')?.addEventListener('click', () => void unlock());
+      return;
+    }
     els.vaultMeta.textContent = '读取失败';
     toast(`读取保险箱失败：${err instanceof Error ? err.message : err}`);
   }

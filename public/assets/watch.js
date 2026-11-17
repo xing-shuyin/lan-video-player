@@ -2,11 +2,12 @@
 /** @typedef {import('./types.js').Item} Item */
 /** @typedef {import('./types.js').ItemResponse} ItemResponse */
 
-import { icon, esc, fmtTime, fmtSize, epLabel, resolutionLabel, getJSON, postJSON, requestJSON, store } from './common.js';
+import { icon, esc, fmtTime, fmtSize, epLabel, resolutionLabel, getJSON, postJSON, requestJSON, store, profileId } from './common.js';
 import { createToast, createHud, copyText } from './ui.js';
 import { mediaUrl, posterUrl, previewUrl, subUrl } from './media.js';
 import { createClipPanel } from './clip.js';
 import { mountBookmarksBar } from './bookmarks-bar.js';
+import { seriesKeyOf, compareEpisodes } from './series-model.js';
 
 /**
  * @param {string} id
@@ -44,6 +45,7 @@ const hud = createHud(stage);
 const downloadBtn = $('downloadBtn');
 const shotBtn = $('shotBtn');
 const copyBtn = $('copyBtn');
+const shareBtn = $('shareBtn');
 const watchedBtn = $('watchedBtn');
 const subFile = /** @type {HTMLInputElement} */ ($('subFile'));
 const helpSheet = /** @type {HTMLDialogElement} */ ($('helpSheet'));
@@ -82,6 +84,9 @@ const itemId = (() => {
   if (segs[0] === 'watch' && segs[1]) return decodeURIComponent(segs[1]);
   return new URLSearchParams(location.search).get('id') ?? '';
 })();
+
+/** 分享链接模式下，下载权限由令牌决定 */
+const shareToken = new URLSearchParams(location.search).get('share') ?? '';
 
 const clipPanel = createClipPanel({
   getTime: () => uiPosition(),
@@ -183,12 +188,13 @@ async function boot() {
 
   let data;
   try {
-    data = /** @type {ItemResponse} */ (await getJSON(`/api/item/${encodeURIComponent(itemId)}`));
+    data = /** @type {ItemResponse} */ (await getJSON(`/api/item/${encodeURIComponent(itemId)}?profile=${encodeURIComponent(profileId())}`));
   } catch (err) {
     return fail('找不到这个视频', `可能是媒体库已更新，或文件被移动。${err instanceof Error ? `（${err.message}）` : ''}`);
   }
 
   state.item = data.item;
+  if (shareToken) document.body.classList.add('is-share');
   clipPanel.resetMarks();
   state.prev = data.prev;
   state.next = data.next;
@@ -233,7 +239,7 @@ function applyMeta() {
 
   renderMeta();
   errPath.textContent = item.rel ?? item.name ?? '';
-  errDownload.href = mediaUrl(item.id, { download: true });
+  errDownload.href = mediaUrl(item.id, { download: true, share: shareToken });
 }
 
 /** 标题下方的信息行（转码时会实时变化，所以单独抽出来） */
@@ -924,6 +930,10 @@ function bindGlobalEvents() {
     closeMenus();
     void copyCurrentLink();
   });
+  shareBtn.addEventListener('click', () => {
+    closeMenus();
+    void shareCurrent();
+  });
   watchedBtn.addEventListener('click', () => {
     closeMenus();
     void toggleWatched();
@@ -1058,7 +1068,7 @@ async function downloadCurrent() {
   if (!item || state.exporting) return;
 
   if (item.source !== 'clip') {
-    location.href = mediaUrl(item.id, { download: true });
+    location.href = mediaUrl(item.id, { download: true, share: shareToken });
     return;
   }
 
@@ -1069,7 +1079,7 @@ async function downloadCurrent() {
       const res = /** @type {any} */ (await getJSON(`/media/${item.id}?probe=1`));
       if (res?.ok) {
         hud.hide();
-        location.href = mediaUrl(item.id, { download: true });
+        location.href = mediaUrl(item.id, { download: true, share: shareToken });
         return;
       }
       if (res?.pending) {
@@ -1106,6 +1116,25 @@ async function copyCurrentLink() {
   window.prompt('复制这个链接：', url);
 }
 
+/** 生成带有效期的分享链接（需要管理权限） */
+async function shareCurrent() {
+  const item = state.item;
+  if (!item) return;
+  const daysRaw = window.prompt('分享链接有效期（天）', '7');
+  if (daysRaw == null) return;
+  const days = Math.max(1, Math.min(365, Number(daysRaw) || 7));
+  const download = window.confirm('允许通过这个链接下载原片？\n点「取消」表示只允许在线观看。');
+  try {
+    /** @type {any} */
+    const res = await postJSON('/api/share', { id: item.id, days, download });
+    const url = `${location.origin}${res.path}`;
+    if (await copyText(url)) toast('分享链接已复制');
+    else window.prompt('分享链接（复制给朋友）：', url);
+  } catch (err) {
+    toast(`生成分享链接失败：${err instanceof Error ? err.message : err}`);
+  }
+}
+
 async function toggleWatched() {
   const item = state.item;
   if (!item) return;
@@ -1113,12 +1142,12 @@ async function toggleWatched() {
   const finished = Boolean(item.progress?.finished);
   try {
     if (finished) {
-      await requestJSON(`/api/progress/${item.id}`, { method: 'DELETE' });
+      await requestJSON(`/api/progress/${item.id}?profile=${encodeURIComponent(profileId())}`, { method: 'DELETE' });
       item.progress = null;
       toast('已标记为未看');
     } else {
       if (!(dur > 0)) return toast('还没拿到时长，稍后再试');
-      await postJSON('/api/progress', { id: item.id, position: Math.round(dur), duration: Math.round(dur) });
+      await postJSON('/api/progress', { id: item.id, position: Math.round(dur), duration: Math.round(dur), profile: profileId() });
       item.progress = { position: dur, duration: dur, finished: true, updatedAt: Date.now() };
       toast('已标记为已看');
     }
@@ -1599,6 +1628,17 @@ function applySubtitle() {
       textTrack.addEventListener('cuechange', renderCues);
       renderCues();
     });
+    // 剪辑的 layout 可能还在准备，字幕接口会返回 503；这里重试一次
+    track.addEventListener('error', () => {
+      if (state.item?.source !== 'clip' || track.dataset.retry === '1') return;
+      track.dataset.retry = '1';
+      window.setTimeout(() => {
+        if (state.item?.source === 'clip' && state.subIndex >= 0) {
+          track.dataset.retry = '';
+          applySubtitle();
+        }
+      }, 2500);
+    });
     video.appendChild(track);
     state.trackEl = track;
   }
@@ -1831,7 +1871,7 @@ function saveProgress(force = false) {
   void fetch('/api/progress', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: state.item.id, position: Math.round(pos), duration: Math.round(dur) }),
+    body: JSON.stringify({ id: state.item.id, position: Math.round(pos), duration: Math.round(dur), profile: profileId() }),
     keepalive: true,
   }).catch(() => {});
 }
@@ -1839,7 +1879,7 @@ function saveProgress(force = false) {
 function beaconProgress() {
   const dur = uiDuration();
   if (!state.item || !(dur > 0)) return;
-  const payload = JSON.stringify({ id: state.item.id, position: Math.round(uiPosition()), duration: Math.round(dur) });
+  const payload = JSON.stringify({ id: state.item.id, position: Math.round(uiPosition()), duration: Math.round(dur), profile: profileId() });
   try {
     navigator.sendBeacon('/api/progress', new Blob([payload], { type: 'application/json' }));
   } catch {
@@ -1877,7 +1917,7 @@ function cyclePlayMode() {
 /** 媒体库顺序，用来找"下一个" */
 async function loadQueue() {
   try {
-    const res = await getJSON('/api/queue');
+    const res = await getJSON('/api/queue?profile=' + encodeURIComponent(profileId()));
     state.queue = Array.isArray(res?.items) ? res.items : [];
   } catch {
     state.queue = [];
@@ -1890,15 +1930,31 @@ async function loadQueue() {
  * @returns {Item|null}
  */
 function pickNext() {
-  const current = state.item?.id;
+  const current = state.item;
+  if (!current) return null;
   if (state.playMode === 'shuffle') {
-    const pool = (state.queue ?? []).filter((x) => x.id !== current);
+    const pool = (state.queue ?? []).filter((x) => x.id !== current.id);
     if (pool.length) return pool[Math.floor(Math.random() * pool.length)];
     return state.next;
   }
+
+  // 同剧下一集优先：跨文件夹/跨季也能接上，不再依赖目录顺序
+  const key = seriesKeyOf(current);
+  if (key) {
+    const nextEpisode = (state.queue ?? [])
+      .filter((x) => x.id !== current.id && seriesKeyOf(x) === key)
+      .sort(compareEpisodes)
+      .find(
+        (x) =>
+          (x.season ?? 0) > (current.season ?? 0) ||
+          ((x.season ?? 0) === (current.season ?? 0) && (x.episode ?? 0) > (current.episode ?? 0)),
+      );
+    if (nextEpisode) return nextEpisode;
+  }
+
   if (state.next) return state.next;
   if (state.playMode === 'repeat-all') {
-    return (state.queue ?? []).find((x) => x.id !== current) ?? null;
+    return (state.queue ?? []).find((x) => x.id !== current.id) ?? null;
   }
   return null;
 }
@@ -1950,7 +2006,7 @@ async function flushProgress() {
   await fetch('/api/progress', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: state.item.id, position: Math.round(uiPosition()), duration: Math.round(dur) }),
+    body: JSON.stringify({ id: state.item.id, position: Math.round(uiPosition()), duration: Math.round(dur), profile: profileId() }),
     keepalive: true,
   }).catch(() => {});
 }
@@ -2018,9 +2074,7 @@ async function onEnded() {
   }
 
   const next = pickNext();
-  const continues = Boolean(
-    next && state.item && next.episode != null && state.item.episode != null && sameFolder(state.item, next),
-  );
+  const continues = Boolean(next && state.item && seriesKeyOf(next) && seriesKeyOf(next) === seriesKeyOf(state.item));
   // 列表循环 / 随机：不管是不是连集，都自动往下走
   const auto = Boolean(next) && (continues || state.playMode === 'repeat-all' || state.playMode === 'shuffle');
 
@@ -2056,14 +2110,6 @@ async function onEnded() {
       renderCountdown();
     }, 1000);
   }
-}
-
-/**
- * @param {Item} a
- * @param {Item} b
- */
-function sameFolder(a, b) {
-  return (a.folder ?? '') === (b.folder ?? '');
 }
 
 function renderCountdown() {

@@ -4,9 +4,12 @@
 
 import {
   icon, esc, fmtTime, fmtSize, fmtRemain, epLabel, resolutionLabel,
-  getJSON, postJSON, naturalCompare, store,
+  getJSON, postJSON, requestJSON, naturalCompare, store, toast, profileId, setProfileId,
 } from './common.js';
 import { mountBookmarksBar } from './bookmarks-bar.js';
+import { buildSeries, seriesKeyOf, resumeItem, seasonLabel } from './series-model.js';
+import { createUploader, enableDropZone } from './upload.js';
+import { unlock } from './auth.js';
 
 /**
  * @param {string} id
@@ -29,6 +32,23 @@ const els = {
   rail: el('continue-rail'),
   railTrack: el('continue-track'),
   railCount: el('continue-count'),
+  profile: /** @type {HTMLSelectElement} */ (el('profile')),
+  profileManage: el('profileManage'),
+  profilesDialog: /** @type {HTMLDialogElement} */ (el('profilesDialog')),
+  profileList: el('profileList'),
+  profileName: /** @type {HTMLInputElement} */ (el('profileName')),
+  profileAdd: el('profileAdd'),
+  profileClose: el('profileClose'),
+  uploadBtn: el('uploadBtn'),
+  uploadPanel: el('uploadPanel'),
+  qrBtn: el('qrBtn'),
+  qrDialog: /** @type {HTMLDialogElement} */ (el('qrDialog')),
+  qrImg: /** @type {HTMLImageElement} */ (el('qrImg')),
+  qrUrl: el('qrUrl'),
+  qrClose: el('qrClose'),
+  exportBtn: el('exportBtn'),
+  importBtn: el('importBtn'),
+  importFile: /** @type {HTMLInputElement} */ (el('importFile')),
 };
 
 const state = {
@@ -40,7 +60,7 @@ const state = {
   progress: { done: 0, total: 0 },
   error: /** @type {string|null} */ (null),
   query: '',
-  /** @type {'path'|'recent'|'name'|'duration'|'size'} */
+  /** @type {'path'|'recent'|'name'|'duration'|'size'|'series'} */
   sort: 'path',
   /** @type {'all'|'unwatched'|'watching'|'watched'} */
   filter: 'all',
@@ -51,6 +71,9 @@ const state = {
   rootsKey: '',
   /** @type {import('./types.js').TranscodeCaps|null} */
   caps: null,
+  /** @type {Array<{id: string, name: string, color: string}>} */
+  profiles: [],
+  locked: false,
 };
 
 void main();
@@ -58,7 +81,7 @@ void mountBookmarksBar();
 
 async function main() {
   const savedSort = store.get('sort', 'path');
-  if (['path', 'recent', 'name', 'duration', 'size'].includes(String(savedSort))) {
+  if (['path', 'recent', 'name', 'duration', 'size', 'series'].includes(String(savedSort))) {
     state.sort = /** @type {any} */ (savedSort);
   }
   els.sort.value = state.sort;
@@ -88,6 +111,47 @@ async function main() {
 
   els.refresh.addEventListener('click', triggerRescan);
 
+  els.profile.addEventListener('change', () => {
+    setProfileId(els.profile.value);
+    // 进度是服务端按档案返回的，重新载入最稳妥
+    location.reload();
+  });
+  els.profileManage.addEventListener('click', openProfiles);
+  els.profileClose.addEventListener('click', () => els.profilesDialog.close());
+  els.profileAdd.addEventListener('click', () => void addProfile());
+  els.profileList.addEventListener('click', (ev) => void onProfileListClick(ev));
+
+  els.qrBtn.addEventListener('click', () => {
+    const url = `${location.origin}/`;
+    els.qrImg.src = `/api/qr.svg?u=${encodeURIComponent(url)}`;
+    els.qrUrl.textContent = url;
+    els.qrDialog.showModal();
+  });
+  els.qrClose.addEventListener('click', () => els.qrDialog.close());
+
+  els.exportBtn.addEventListener('click', () => {
+    location.href = '/api/export';
+  });
+  els.importBtn.addEventListener('click', () => els.importFile.click());
+  els.importFile.addEventListener('change', async () => {
+    const file = els.importFile.files?.[0];
+    els.importFile.value = '';
+    if (!file) return;
+    if (!window.confirm('导入会覆盖当前的书签、剪辑、观看进度与档案，确定继续？')) return;
+    try {
+      const text = await file.text();
+      await requestJSON('/api/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: text,
+      });
+      window.alert('导入完成');
+      location.reload();
+    } catch (err) {
+      window.alert(`导入失败：${err instanceof Error ? err.message : err}`);
+    }
+  });
+
   document.addEventListener('keydown', (ev) => {
     if (ev.key === '/' && document.activeElement !== els.q) {
       ev.preventDefault();
@@ -102,19 +166,132 @@ async function main() {
   });
 
   renderSkeletons();
+  await loadProfiles();
   await load();
+
+  const uploader = createUploader({
+    panel: els.uploadPanel,
+    root: () =>
+      state.root === '保险箱'
+        ? 'vault'
+        : state.root !== 'all'
+          ? state.root
+          : (state.roots.find((r) => r.name !== '保险箱' && r.name !== '剪辑')?.name ?? ''),
+    notify: (message, ok) => toast(esc(message), ok),
+    onDone: () => schedulePoll(400),
+  });
+  uploader.bind(els.uploadBtn);
+  enableDropZone(uploader);
+}
+
+/* ── 观看档案 ─────────────────────────────────────────────── */
+
+async function loadProfiles() {
+  try {
+    const res = /** @type {any} */ (await getJSON('/api/profiles'));
+    state.profiles = Array.isArray(res?.items) ? res.items : [];
+  } catch {
+    state.profiles = [];
+  }
+  renderProfileSelect();
+}
+
+function renderProfileSelect() {
+  if (!state.profiles.length) {
+    els.profile.hidden = true;
+    return;
+  }
+  els.profile.hidden = false;
+  const current = profileId();
+  if (!state.profiles.some((p) => p.id === current)) setProfileId('default');
+  els.profile.innerHTML = state.profiles
+    .map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`)
+    .join('');
+  els.profile.value = profileId();
+}
+
+function openProfiles() {
+  renderProfileList();
+  els.profileName.value = '';
+  els.profilesDialog.showModal();
+}
+
+function renderProfileList() {
+  const current = profileId();
+  els.profileList.innerHTML = state.profiles
+    .map(
+      (p) => `<li class="profile-row" data-id="${esc(p.id)}">
+        <span class="profile-dot" style="background:${esc(p.color)}"></span>
+        <span class="profile-name">${esc(p.name)}${p.id === current ? '（当前）' : ''}</span>
+        <button class="mini-btn" type="button" data-act="rename">改名</button>
+        <button class="mini-btn" type="button" data-act="delete"${p.id === 'default' ? ' disabled' : ''}>删除</button>
+      </li>`,
+    )
+    .join('');
+}
+
+async function addProfile() {
+  const name = els.profileName.value.trim();
+  if (!name) return;
+  try {
+    await postJSON('/api/profiles', { action: 'create', name });
+    els.profileName.value = '';
+    await loadProfiles();
+    renderProfileList();
+    toast(`已新建档案：${esc(name)}`);
+  } catch (err) {
+    toast(esc(err instanceof Error ? err.message : String(err)), false);
+  }
+}
+
+/** @param {MouseEvent} ev */
+async function onProfileListClick(ev) {
+  const target = /** @type {HTMLElement} */ (ev.target);
+  const btn = target.closest('button[data-act]');
+  if (!(btn instanceof HTMLElement)) return;
+  const row = btn.closest('[data-id]');
+  const id = row instanceof HTMLElement ? row.dataset.id ?? '' : '';
+  const profile = state.profiles.find((p) => p.id === id);
+  if (!profile) return;
+
+  if (btn.dataset.act === 'rename') {
+    const name = window.prompt('档案名称', profile.name);
+    if (!name || name === profile.name) return;
+    try {
+      await postJSON('/api/profiles', { action: 'rename', id, name });
+      await loadProfiles();
+      renderProfileList();
+    } catch (err) {
+      toast(esc(err instanceof Error ? err.message : String(err)), false);
+    }
+    return;
+  }
+
+  if (btn.dataset.act === 'delete') {
+    if (!window.confirm(`删除「${profile.name}」？这个档案的观看进度会一起清除。`)) return;
+    try {
+      await postJSON('/api/profiles', { action: 'delete', id });
+      if (profileId() === id) setProfileId('default');
+      await loadProfiles();
+      renderProfileList();
+      void load();
+    } catch (err) {
+      toast(esc(err instanceof Error ? err.message : String(err)), false);
+    }
+  }
 }
 
 async function load() {
   try {
     /** @type {LibraryResponse} */
-    const data = await getJSON('/api/library');
+    const data = await getJSON(`/api/library?profile=${encodeURIComponent(profileId())}`);
     state.items = data.items ?? [];
     state.roots = data.roots ?? [];
     state.scanning = Boolean(data.scanning);
     state.progress = data.progress ?? { done: 0, total: 0 };
     state.error = data.error ?? null;
     state.caps = data.transcode ?? null;
+    state.locked = Boolean(data.locked);
     updateChrome();
 
     if (state.scanning) {
@@ -253,11 +430,16 @@ function renderGrid() {
     els.grid.innerHTML = '';
     els.empty.hidden = false;
     els.empty.innerHTML = emptyHTML();
+    els.empty.querySelector('#emptyUnlock')?.addEventListener('click', () => void unlock());
     return;
   }
 
   els.empty.hidden = true;
-  els.grid.innerHTML = list.map((item) => cardHTML(item, 'grid')).join('');
+  if (state.sort === 'series') {
+    els.grid.innerHTML = seriesGridHTML(list);
+  } else {
+    els.grid.innerHTML = list.map((item) => cardHTML(item, 'grid')).join('');
+  }
   attachImageStates(els.grid);
 }
 
@@ -300,6 +482,63 @@ function visibleItems() {
       arr.sort((a, b) => naturalCompare(a.rel ?? a.title, b.rel ?? b.title));
   }
   return arr;
+}
+
+/**
+ * 按剧集折叠后的海报墙：剧卡与单片混排，保持原有顺序
+ * @param {Item[]} list 已过滤/排序的条目
+ */
+function seriesGridHTML(list) {
+  const { map } = buildSeries(list);
+  /** @type {Set<string>} */
+  const rendered = new Set();
+  /** @type {string[]} */
+  const html = [];
+  for (const item of list) {
+    const key = seriesKeyOf(item);
+    if (!key) {
+      html.push(cardHTML(item, 'grid'));
+      continue;
+    }
+    if (rendered.has(key)) continue;
+    rendered.add(key);
+    const group = map.get(key);
+    // 只有一集的“剧”不值得折叠，否则一张卡点进去还是同一集
+    if (!group || group.count < 2) {
+      html.push(cardHTML(item, 'grid'));
+      continue;
+    }
+    html.push(seriesCardHTML(group));
+  }
+  return html.join('');
+}
+
+/** @param {import('./series-model.js').SeriesGroup} group */
+function seriesCardHTML(group) {
+  const resume = resumeItem(group);
+  const ep = epLabel(resume.season, resume.episode);
+  const pct = group.count > 0 ? Math.min(100, (group.watched / group.count) * 100) : 0;
+  const seasons = group.seasons.length > 1
+    ? `S${group.seasons[0]}–S${group.seasons[group.seasons.length - 1]}`
+    : seasonLabel(group.seasons[0] ?? null);
+  const meta = [`${group.count} 集`, seasons];
+  if (group.year) meta.unshift(String(group.year));
+  if (group.watched > 0) meta.push(`已看 ${group.watched}`);
+
+  return `<a class="card card--series" href="/series/${group.key}" title="${esc(group.title)}">
+  <div class="thumb">
+    <div class="thumb-fallback">${icon('grid')}<span>${esc(group.title)}</span></div>
+    <img src="/thumb/${resume.id}?v=${resume.mtime ?? 0}" alt="" loading="lazy" decoding="async">
+    <span class="badge-tag badge-tag--series">${icon('grid')}${group.count} 集</span>
+    <span class="badge-duration">${esc(seasons)}</span>
+    ${pct > 0.4 ? `<div class="progress-track"><i style="width:${pct.toFixed(2)}%"></i></div>` : ''}
+  </div>
+  <div class="card-body">
+    <div class="card-title">${esc(group.title)}</div>
+    <div class="card-meta">${meta.map((m) => esc(m)).join('<span class="sep">·</span>')}</div>
+    <div class="card-sub">${ep ? `接着看 ${esc(ep)}` : '开始观看'}</div>
+  </div>
+</a>`;
 }
 
 /**
@@ -386,6 +625,12 @@ function emptyHTML() {
     return `${icon('search')}
       <h3>没有匹配的视频</h3>
       <p>试着换个关键词，或切回"全部"媒体库。</p>`;
+  }
+  if (state.locked) {
+    return `${icon('lock')}
+      <h3>保险箱内容需要解锁</h3>
+      <p>媒体库里还有视频在保险箱里。输入管理 PIN 或启动令牌后就能看到。</p>
+      <button class="btn btn--primary" id="emptyUnlock" type="button" style="margin-top:16px">解锁</button>`;
   }
   if (state.error) {
     return `${icon('alert')}

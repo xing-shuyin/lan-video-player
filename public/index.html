@@ -27,6 +27,22 @@
     <div class="topbar-actions">
       <span class="pill" id="scan-pill" hidden></span>
       <span class="pill" id="stat-pill">加载中…</span>
+      <label class="select profile-select" title="观看档案：每个档案独立记录进度">
+        <span class="sr-only">观看档案</span>
+        <select id="profile"></select>
+      </label>
+      <button class="ghost-btn" id="profileManage" type="button" title="管理观看档案">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M5.5 19.5a6.5 6.5 0 0 1 13 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <span class="hide-xs">档案</span>
+      </button>
+      <button class="ghost-btn" id="qrBtn" type="button" title="手机扫码打开">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="14" y="4" width="6" height="6" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="4" y="14" width="6" height="6" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z" fill="currentColor" stroke="none"/></svg>
+        <span class="hide-xs">扫码</span>
+      </button>
+      <button class="ghost-btn" id="uploadBtn" type="button" title="上传视频到媒体库（也可以直接把文件拖进来）">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4.5m0 0L7.5 9M12 4.5L16.5 9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 20h15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <span class="hide-xs">上传</span>
+      </button>
       <a class="ghost-btn" href="/bookmarks" title="收藏夹：把常逛的网站收进来">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6l2.5 5.1 5.6.8-4 3.9 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4-3.9 5.6-.8z" fill="currentColor" stroke="none"/></svg>
         <span class="hide-xs">收藏</span>
@@ -68,6 +84,7 @@
           <span class="sr-only">排序方式</span>
           <select id="sort">
             <option value="path">按目录顺序</option>
+            <option value="series">按剧集</option>
             <option value="recent">最近添加</option>
             <option value="name">按名称</option>
             <option value="duration">按时长</option>
@@ -80,8 +97,42 @@
     <div class="grid" id="grid" aria-live="polite"></div>
     <div class="state" id="empty" hidden></div>
   </main>
+
+  <dialog class="sheet" id="profilesDialog">
+    <div class="sheet-form">
+      <h3>观看档案</h3>
+      <p class="sheet-note">每个档案独立记录播放进度与「继续观看」。选择只保存在本设备，不会要求登录。</p>
+      <ul class="profile-list" id="profileList"></ul>
+      <div class="profile-new">
+        <input class="sheet-input" id="profileName" type="text" maxlength="20" placeholder="新档案名称" autocomplete="off">
+        <button class="btn btn--primary" id="profileAdd" type="button">新建</button>
+      </div>
+      <div class="backup-row admin-only">
+        <button class="btn" id="exportBtn" type="button">导出备份</button>
+        <button class="btn" id="importBtn" type="button">导入备份</button>
+        <input id="importFile" type="file" accept="application/json,.json" hidden>
+      </div>
+      <div class="sheet-actions">
+        <button class="btn" id="profileClose" type="button">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="upload-panel" id="uploadPanel" hidden></div>
+
+  <dialog class="sheet" id="qrDialog">
+    <div class="sheet-form qr-form">
+      <h3>手机扫码打开</h3>
+      <img id="qrImg" alt="二维码">
+      <p class="sheet-note" id="qrUrl"></p>
+      <div class="sheet-actions">
+        <button class="btn" id="qrClose" type="button">关闭</button>
+      </div>
+    </div>
+  </dialog>
 </div>
 
+<script type="module" src="/assets/auth.js"></script>
 <script type="module" src="/assets/app.js"></script>
 </body>
 </html>

@@ -9,7 +9,7 @@ export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.
 export const DEFAULT_MEDIA_DIR = path.join(PROJECT_ROOT, 'media');
 
 /** @typedef {{ name: string, path: string }} Root */
-/** @typedef {{ port: number, host: string, roots: Root[], usingDefaultMedia: boolean, dataDir: string, cacheDir: string, vaultDir: string, thumbWidth: number, probeConcurrency: number, thumbConcurrency: number, rescanMinutes: number, configPath: string|null }} Config */
+/** @typedef {{ port: number, host: string, roots: Root[], usingDefaultMedia: boolean, dataDir: string, cacheDir: string, vaultDir: string, thumbWidth: number, probeConcurrency: number, thumbConcurrency: number, rescanMinutes: number, watchFs: boolean, maxUploadMB: number, trashDays: number, configPath: string|null }} Config */
 
 const DEFAULTS = {
   port: 8080,
@@ -22,6 +22,9 @@ const DEFAULTS = {
   probeConcurrency: 4,
   thumbConcurrency: 2,
   rescanMinutes: 15,
+  watchFs: true,
+  maxUploadMB: 8192,
+  trashDays: 30,
 };
 
 /**
@@ -110,6 +113,9 @@ export async function loadConfig(argv = process.argv.slice(2)) {
     probeConcurrency: toPosInt(fileCfg.probeConcurrency, DEFAULTS.probeConcurrency),
     thumbConcurrency: toPosInt(fileCfg.thumbConcurrency, DEFAULTS.thumbConcurrency),
     rescanMinutes: Number.isFinite(fileCfg.rescanMinutes) ? Math.max(0, Number(fileCfg.rescanMinutes)) : DEFAULTS.rescanMinutes,
+    watchFs: fileCfg.watchFs !== false,
+    maxUploadMB: toPosInt(fileCfg.maxUploadMB, DEFAULTS.maxUploadMB),
+    trashDays: toPosInt(fileCfg.trashDays, DEFAULTS.trashDays),
     configPath: found ? configPath : null,
   };
 }

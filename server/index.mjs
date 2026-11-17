@@ -4,14 +4,18 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import fsp from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { once } from 'node:events';
+import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 
 import { loadConfig, PROJECT_ROOT } from './config.mjs';
-import { Library, idForPath } from './library.mjs';
-import { ProgressStore } from './progress.mjs';
+import { Library, idForPath, VIDEO_EXTS } from './library.mjs';
+import { ProgressStore, normalizeProfileId } from './progress.mjs';
+import { Profiles } from './profiles.mjs';
 import { Thumbnails } from './thumbs.mjs';
 import { serveFile, sendStatus } from './stream.mjs';
-import { toVttText, shiftVtt } from './subtitles.mjs';
+import { toVttText, shiftVtt, sliceVtt, sortVtt } from './subtitles.mjs';
 import { json, readJson, readBody, mimeFor } from './util.mjs';
 import { hasBinary } from './ffmpeg.mjs';
 import { Transcoder } from './transcode.mjs';
@@ -22,6 +26,9 @@ import { Vault } from './vault.mjs';
 import { listDrives, readDir } from './fsbrowse.mjs';
 import { Bookmarks, BookmarkError } from './bookmarks.mjs';
 import { LocalSubs } from './localsubs.mjs';
+import { Auth } from './auth.mjs';
+import { qrSvg } from './qr.mjs';
+import { writeJsonAtomic } from './datastore.mjs';
 
 const PUBLIC_DIR = path.join(PROJECT_ROOT, 'public');
 
@@ -48,6 +55,9 @@ const vault = new Vault({ dir: config.vaultDir, projectRoot: PROJECT_ROOT });
 await vault.init();
 console.log(`[vault] 保险箱目录 ${config.vaultDir}（已加隐藏属性）`);
 
+const auth = new Auth(config.dataDir);
+await auth.load();
+
 // 保险箱里的视频也是媒体库的一部分：导入完就能在首页看到、直接播
 const localsubs = new LocalSubs({ dataDir: config.dataDir, cacheDir: config.cacheDir });
 await localsubs.load();
@@ -57,6 +67,7 @@ const library = new Library({
   localSubsProvider: (itemId) => localsubs.listFor(itemId),
 });
 const progress = new ProgressStore(config.dataDir);
+const profiles = new Profiles(config.dataDir);
 const thumbs = new Thumbnails(config.cacheDir, {
   width: config.thumbWidth,
   concurrency: config.thumbConcurrency,
@@ -92,8 +103,10 @@ await bookmarks.load();
 console.log(`[bookmarks] 收藏 ${bookmarks.list().length} 条`);
 
 await progress.load();
+await profiles.load();
 await clips.load();
 void library.startScan().then(() => {
+  library.watchRoots();
   // 首次跑起来却一个视频都没有：直接把该放到哪儿告诉用户
   if (library.items.length === 0 && config.usingDefaultMedia) {
     console.log(`\n提示：${config.roots[0]?.path} 里还没有视频。\n      把视频拷进这个文件夹，然后点网页右上角的「重扫」即可。\n`);
@@ -129,15 +142,54 @@ async function handle(req, res) {
     return sendStatus(res, 405, '方法不允许');
   }
 
-  if (pathname === '/api/library') return apiLibrary(req, res);
-  if (pathname === '/api/queue' && method === 'GET') return apiQueue(res);
+  // 管理链接：?token=xxx → 写入 cookie 后重定向，地址栏里不留密钥
+  if (method === 'GET' && url.searchParams.get('token')) {
+    const token = url.searchParams.get('token') ?? '';
+    if (auth.verifyValue(token)) {
+      const next = new URL(url);
+      next.searchParams.delete('token');
+      res.writeHead(302, {
+        Location: `${next.pathname}${next.search}`,
+        'Set-Cookie': auth.cookieHeader(),
+        'Cache-Control': 'no-store',
+      });
+      return res.end();
+    }
+  }
+
+  if (needsAdmin(method, pathname) && !auth.verify(req, url)) {
+    return json(res, 401, { ok: false, error: '需要管理权限', auth: true });
+  }
+
+  if (pathname === '/api/auth/status' && method === 'GET') {
+    return json(res, 200, { ok: true, admin: auth.verify(req, url), pin: auth.hasPin() });
+  }
+  if (pathname === '/api/auth/login' && method === 'POST') return apiLogin(req, res);
+  if (pathname === '/api/auth/logout' && method === 'POST') {
+    res.writeHead(200, { 'Set-Cookie': auth.clearCookieHeader(), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+  if (pathname === '/api/auth/pin' && method === 'POST') return apiSetPin(req, res);
+  if (pathname === '/api/upload' && method === 'PUT') return apiUpload(req, res, url);
+  if (pathname === '/api/qr.svg' && method === 'GET') return apiQr(res, url);
+  if (pathname === '/api/share' && method === 'POST') return apiShare(req, res);
+  if (pathname === '/api/export' && method === 'GET') return apiExport(req, res);
+  if (pathname === '/api/import' && method === 'POST') return apiImport(req, res);
+  if (pathname.startsWith('/s/') && method === 'GET') return serveShare(res, pathname.slice(3));
+
+  if (pathname === '/api/library') return apiLibrary(req, res, url);
+  if (pathname === '/api/queue' && method === 'GET') return apiQueue(req, res, url);
+  if (pathname === '/api/profiles') {
+    if (method === 'GET') return json(res, 200, { ok: true, items: profiles.list() });
+    if (method === 'POST') return apiProfileAction(req, res);
+  }
   if (pathname === '/api/clips' && method === 'GET') return json(res, 200, { ok: true, clips: clips.list().map(clipSummary) });
   if (pathname === '/api/clips' && method === 'POST') return apiClipCreate(req, res);
   if (pathname.startsWith('/api/clip/')) return apiClipRoute(req, res, pathname.slice('/api/clip/'.length), method);
   if (pathname === '/api/rescan' && method === 'POST') return apiRescan(res);
   if (pathname === '/api/progress' && method === 'POST') return apiSaveProgress(req, res);
   if (pathname.startsWith('/api/progress/') && method === 'DELETE') {
-    progress.remove(pathname.slice('/api/progress/'.length));
+    progress.removeFor(profileOf(url), safeDecode(pathname.slice('/api/progress/'.length)));
     return json(res, 200, { ok: true });
   }
   if (pathname === '/api/bookmarks') {
@@ -172,7 +224,7 @@ async function handle(req, res) {
       return sendStatus(res, 404, '未找到');
     }
     if (method === 'DELETE') return apiItemDelete(res, rest);
-    return apiItem(res, rest);
+    return apiItem(req, res, url, rest);
   }
   if (pathname.startsWith('/api/subs/') && method === 'PUT') {
     const rest = pathname.slice('/api/subs/'.length);
@@ -223,9 +275,14 @@ async function handle(req, res) {
 /**
  * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
+ * @param {URL} url
  */
-function apiLibrary(req, res) {
-  const items = [...library.items, ...clips.virtualItems()].map((item) => publicItem(item));
+function apiLibrary(req, res, url) {
+  const profile = profileOf(url);
+  const admin = auth.verify(req, url);
+  const items = [...library.items, ...clips.virtualItems()]
+    .filter((item) => admin || item.source !== 'vault')
+    .map((item) => publicItem(item, false, profile));
   sendJson(req, res, 200, {
     scanning: library.status.scanning,
     progress: { done: library.status.done, total: library.status.total },
@@ -237,6 +294,7 @@ function apiLibrary(req, res) {
       ...(clips.list().length ? [{ name: '剪辑', path: 'clip://' }] : []),
     ],
     transcode: transcoder.capabilities(),
+    locked: !admin && library.items.some((item) => item.source === 'vault'),
     count: items.length,
     items,
   });
@@ -248,6 +306,72 @@ function apiRescan(res) {
   json(res, 202, { ok: true, scanning: true });
 }
 
+/** @type {Map<string, {count: number, reset: number}>} */
+const loginHits = new Map();
+
+/**
+ * 哪些请求需要管理员：所有写操作（进度/转码除外），以及会暴露隐私的读接口。
+ * @param {string} method
+ * @param {string} pathname
+ */
+function needsAdmin(method, pathname) {
+  if (pathname === '/api/auth/login' || pathname === '/api/auth/logout' || pathname === '/api/auth/status') return false;
+  if (method === 'GET' || method === 'HEAD') {
+    return (
+      pathname.startsWith('/api/vault') ||
+      pathname.startsWith('/api/fs/') ||
+      pathname.startsWith('/api/bookmarks') ||
+      pathname === '/api/export'
+    );
+  }
+  // 观看端必须能存进度、能按需启动转码
+  if (pathname === '/api/progress' || pathname.startsWith('/api/progress/')) return false;
+  if (pathname === '/api/transcode') return false;
+  return true;
+}
+
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+async function apiLogin(req, res) {
+  const body = await readJson(req, 4 * 1024);
+  const now = Date.now();
+  const ip = req.socket.remoteAddress ?? 'unknown';
+  let hit = loginHits.get(ip);
+  if (!hit || hit.reset < now) {
+    hit = { count: 0, reset: now + 60_000 };
+    loginHits.set(ip, hit);
+  }
+  if (hit.count >= 6) return json(res, 429, { ok: false, error: '尝试次数太多，请等一分钟再试' });
+  hit.count++;
+
+  if (!auth.login(String(body?.pin ?? ''))) {
+    return json(res, 401, { ok: false, error: 'PIN 或管理令牌不正确' });
+  }
+  loginHits.delete(ip);
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Set-Cookie': auth.cookieHeader(),
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify({ ok: true }));
+}
+
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+async function apiSetPin(req, res) {
+  const body = await readJson(req, 4 * 1024);
+  try {
+    await auth.setPin(String(body?.pin ?? ''));
+    return json(res, 200, { ok: true, pin: auth.hasPin() });
+  } catch (err) {
+    return json(res, 400, { ok: false, error: errorText(err) });
+  }
+}
+
 /**
  * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
@@ -256,8 +380,38 @@ async function apiSaveProgress(req, res) {
   const body = await readJson(req, 8 * 1024);
   const id = typeof body?.id === 'string' ? body.id : '';
   if (!id || !resolveItem(id)) return json(res, 404, { ok: false, error: '未知视频' });
-  const entry = progress.set(id, Number(body.position), Number(body.duration));
+  const profile = normalizeProfileId(body?.profile);
+  const entry = progress.setFor(profile, id, Number(body.position), Number(body.duration));
   return json(res, 200, { ok: true, entry });
+}
+
+/**
+ * GET / POST /api/profiles
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+async function apiProfileAction(req, res) {
+  const body = await readJson(req, 8 * 1024);
+  const action = String(body?.action ?? '');
+  try {
+    if (action === 'create') {
+      const item = await profiles.create(String(body?.name ?? ''));
+      return json(res, 200, { ok: true, item });
+    }
+    if (action === 'rename') {
+      await profiles.rename(String(body?.id ?? ''), String(body?.name ?? ''));
+      return json(res, 200, { ok: true });
+    }
+    if (action === 'delete') {
+      const id = String(body?.id ?? '');
+      await profiles.remove(id);
+      progress.removeProfile(id);
+      return json(res, 200, { ok: true });
+    }
+    return json(res, 400, { ok: false, error: '未知操作' });
+  } catch (err) {
+    return json(res, 400, { ok: false, error: errorText(err) });
+  }
 }
 
 // ── 网站收藏 ──────────────────────────────────────────────────
@@ -386,16 +540,20 @@ async function apiFavicon(req, res, url) {
 }
 
 /**
+ * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
+ * @param {URL} url
  * @param {string} id
  */
-function apiItem(res, id) {
+function apiItem(req, res, url, id) {
+  const profile = profileOf(url);
   const item = resolveItem(id);
   if (!item) return json(res, 404, { ok: false, error: '视频不存在' });
+  if (item.source === 'vault' && !auth.verify(req, url)) return json(res, 404, { ok: false, error: '视频不存在' });
   const { prev, next } = item.source === 'clip' ? { prev: null, next: null } : library.neighbours(id);
   json(res, 200, {
-    item: publicItem(item),
-    prev: prev ? publicItem(prev, true) : null,
+    item: publicItem(item, false, profile),
+    prev: prev ? publicItem(prev, true, profile) : null,
     next: next ? publicItem(next, true) : null,
     transcode: transcoder.capabilities(),
   });
@@ -407,12 +565,54 @@ function apiItem(res, id) {
 /** 删除的文件先进这里，方便手动找回 */
 const TRASH_DIR = path.join(PROJECT_ROOT, '.trash');
 
+/** 启动时清理：回收站超期条目 + 中断上传留下的 .part */
+async function cleanupStorage() {
+  const days = Number(config.trashDays) || 0;
+  if (days > 0) {
+    try {
+      const entries = await fsp.readdir(TRASH_DIR, { withFileTypes: true });
+      const cutoff = Date.now() - days * 86_400_000;
+      let removed = 0;
+      for (const entry of entries) {
+        const target = path.join(TRASH_DIR, entry.name);
+        const stat = await fsp.stat(target).catch(() => null);
+        if (!stat || stat.mtimeMs >= cutoff) continue;
+        await fsp.rm(target, { recursive: true, force: true }).catch(() => {});
+        removed++;
+      }
+      if (removed) console.log(`[trash] 已清理 ${removed} 个超过 ${days} 天的回收站条目`);
+    } catch {
+      /* 回收站不存在 */
+    }
+  }
+
+  const stale = Date.now() - 86_400_000;
+  for (const dir of [...config.roots.map((r) => r.path), path.join(config.dataDir, 'tmp')]) {
+    try {
+      for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !/^\.incoming-.+\.part$/.test(entry.name)) continue;
+        const target = path.join(dir, entry.name);
+        const stat = await fsp.stat(target).catch(() => null);
+        if (stat && stat.mtimeMs < stale) await fsp.rm(target, { force: true }).catch(() => {});
+      }
+    } catch {
+      /* 目录不存在 */
+    }
+  }
+}
+
 /**
  * 播放队列：媒体库的规范顺序（播放模式靠它决定"下一个是谁"）
+ * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
+ * @param {URL} url
  */
-function apiQueue(res) {
-  const items = [...library.items, ...clips.virtualItems()].map((item) => publicItem(item, true));
+function apiQueue(req, res, url) {
+  const profile = profileOf(url);
+  const admin = auth.verify(req, url);
+  const items = [...library.items, ...clips.virtualItems()]
+    .filter((item) => admin || item.source !== 'vault')
+    .map((item) => publicItem(item, true, profile));
   return json(res, 200, { ok: true, items });
 }
 
@@ -448,7 +648,7 @@ async function fileExists(file) {
  * @param {string} ext
  * @param {string} keep 这个路径本身不算冲突（原地改名）
  */
-async function uniquePath(dir, base, ext, keep) {
+async function uniquePath(dir, base, ext, keep = '') {
   let target = path.join(dir, `${base}${ext}`);
   for (let n = 2; n <= 99; n++) {
     if (target.toLowerCase() === keep.toLowerCase()) return target;
@@ -480,10 +680,7 @@ async function renameSidecars(item, newBase) {
  * @param {string} newId
  */
 function migrateProgress(oldId, newId) {
-  const saved = progress.get(oldId);
-  if (!saved) return;
-  progress.remove(oldId);
-  progress.set(newId, saved.position, saved.duration);
+  progress.renameItem(oldId, newId);
 }
 
 /**
@@ -563,7 +760,7 @@ async function apiItemDelete(res, id) {
   try {
     if (item.source === 'clip') {
       const ok = await clips.remove(id);
-      progress.remove(id);
+      progress.removeItem(id);
       return json(res, 200, { ok, clips: 0, trashed: false });
     }
 
@@ -575,7 +772,7 @@ async function apiItemDelete(res, id) {
       await moveToTrash(item.absPath, item.name);
     }
 
-    progress.remove(id);
+    progress.removeItem(id);
     await thumbs.forget(id);
     await localsubs.forget(id);
     const touched = await clips.dropItem(id);
@@ -595,6 +792,11 @@ async function apiItemDelete(res, id) {
  */
 function resolveItem(id) {
   return library.get(id) ?? clips.virtualItem(id);
+}
+
+/** @param {URL} url */
+function profileOf(url) {
+  return normalizeProfileId(url.searchParams.get('profile'));
 }
 
 /** @param {unknown} err */
@@ -699,6 +901,245 @@ async function apiClipRoute(req, res, rest, method) {
  * @param {string[]} parts [id, index]
  */
 /**
+ * PUT /api/upload?root=<媒体库名|vault>&name=<文件名>
+ * 裸 body 流式落盘：标准库没有 multipart 解析器，单文件一个请求反而更可控。
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ * @param {URL} url
+ */
+async function apiUpload(req, res, url) {
+  const rootName = safeDecode(url.searchParams.get('root') ?? '');
+  const rawName = safeDecode(url.searchParams.get('name') ?? '');
+  const name = path.basename(rawName).replace(/[\\/:*?"<>|]/g, ' ').trim();
+  const ext = path.extname(name).toLowerCase();
+  if (!name) return json(res, 400, { ok: false, error: '缺少文件名' });
+  if (!VIDEO_EXTS.has(ext)) return json(res, 400, { ok: false, error: `不支持的文件类型：${ext || '无扩展名'}` });
+
+  const length = Number(req.headers['content-length'] ?? '');
+  if (!Number.isFinite(length) || length <= 0) {
+    return json(res, 411, { ok: false, error: '需要 Content-Length（请勿使用分块上传）' });
+  }
+  const maxMB = Number(/** @type {any} */ (config).maxUploadMB) || 8192;
+  const maxBytes = maxMB * 1024 * 1024;
+  if (length > maxBytes) return json(res, 413, { ok: false, error: `文件超过 ${maxMB}MB 上限` });
+
+  const vaultTarget = rootName === 'vault';
+  const root = config.roots.find((r) => r.name === rootName);
+  if (!vaultTarget && !root) return json(res, 400, { ok: false, error: '未知媒体库' });
+
+  const dir = root ? root.path : path.join(config.dataDir, 'tmp');
+  await fsp.mkdir(dir, { recursive: true });
+  const part = path.join(dir, `.incoming-${randomBytes(4).toString('hex')}.part`);
+
+  /** @type {import('node:fs').WriteStream|null} */
+  let ws = null;
+  let written = 0;
+  try {
+    ws = createWriteStream(part, { flags: 'wx' });
+    for await (const chunk of req) {
+      const buf = /** @type {Buffer} */ (chunk);
+      written += buf.byteLength;
+      if (written > maxBytes) throw new Error(`文件超过 ${maxMB}MB 上限`);
+      if (!ws.write(buf)) await once(ws, 'drain');
+    }
+    await new Promise((resolve, reject) => {
+      ws?.end(() => resolve(undefined));
+      ws?.on('error', reject);
+    });
+    ws = null;
+    if (written !== length) throw new Error('上传不完整，请重试');
+
+    if (vaultTarget) {
+      const item = await vault.adopt(part, name);
+      scheduleRescan();
+      return json(res, 200, { ok: true, name: item.name, root: 'vault' });
+    }
+
+    const base = name.slice(0, -ext.length);
+    const target = await uniquePath(dir, base, ext);
+    await fsp.rename(part, target);
+    scheduleRescan();
+    return json(res, 200, { ok: true, name: path.basename(target), root: rootName });
+  } catch (err) {
+    ws?.destroy();
+    await fsp.rm(part, { force: true }).catch(() => {});
+    return json(res, 400, { ok: false, error: errorText(err) });
+  }
+}
+
+/**
+ * @param {http.ServerResponse} res
+ * @param {URL} url
+ */
+function apiQr(res, url) {
+  const target = String(url.searchParams.get('u') ?? '');
+  if (!target || target.length > 512 || !/^https?:\/\//i.test(target)) {
+    return sendStatus(res, 400, '二维码内容无效');
+  }
+  try {
+    const svg = qrSvg(target);
+    res.writeHead(200, {
+      'Content-Type': 'image/svg+xml; charset=utf-8',
+      'Content-Length': String(Buffer.byteLength(svg)),
+      'Cache-Control': 'public, max-age=3600',
+    });
+    res.end(svg);
+  } catch {
+    sendStatus(res, 400, '二维码生成失败');
+  }
+}
+
+/** @param {string} payload */
+function shareSig(payload) {
+  return createHmac('sha256', auth.token).update(payload).digest('hex').slice(0, 16);
+}
+
+/**
+ * @param {string} id
+ * @param {number} days
+ * @param {boolean} download
+ */
+function createShareToken(id, days, download) {
+  const payload = Buffer.from(
+    JSON.stringify({ i: id, e: Date.now() + Math.max(1, Math.min(365, days)) * 86_400_000, d: download ? 1 : 0 }),
+    'utf8',
+  ).toString('base64url');
+  return `${payload}.${shareSig(payload)}`;
+}
+
+/**
+ * @param {string} token
+ * @returns {{ i: string, e: number, d: number }|null}
+ */
+function verifyShare(token) {
+  const dot = token.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const payload = token.slice(0, dot);
+  const given = token.slice(dot + 1);
+  const expected = shareSig(payload);
+  if (given.length !== expected.length) return null;
+  try {
+    if (!timingSafeEqual(Buffer.from(given), Buffer.from(expected))) return null;
+  } catch {
+    return null;
+  }
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (typeof data?.i !== 'string' || typeof data?.e !== 'number') return null;
+    if (data.e < Date.now()) return null;
+    return { i: data.i, e: data.e, d: Number(data.d) ? 1 : 0 };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+async function apiShare(req, res) {
+  const body = await readJson(req, 4 * 1024);
+  const id = String(body?.id ?? '');
+  const item = resolveItem(id);
+  if (!item) return json(res, 404, { ok: false, error: '视频不存在' });
+  if (item.source === 'vault') return json(res, 400, { ok: false, error: '保险箱内容不能生成分享链接' });
+  const days = Number(body?.days) || 7;
+  const download = Boolean(body?.download);
+  const token = createShareToken(id, days, download);
+  return json(res, 200, {
+    ok: true,
+    token,
+    path: `/s/${token}`,
+    expiresAt: Date.now() + Math.max(1, Math.min(365, days)) * 86_400_000,
+  });
+}
+
+/**
+ * @param {http.ServerResponse} res
+ * @param {string} token
+ */
+function serveShare(res, token) {
+  const payload = verifyShare(token);
+  if (!payload) return sendStatus(res, 403, '分享链接已失效');
+  const item = resolveItem(payload.i);
+  if (!item) return sendStatus(res, 404, '视频不存在');
+  res.writeHead(302, {
+    Location: `/watch/${encodeURIComponent(item.id)}?share=${encodeURIComponent(token)}`,
+    'Cache-Control': 'no-store',
+  });
+  res.end();
+}
+
+/** 导出可迁移的数据（不包含密钥与媒体文件） */
+const EXPORT_FILES = /** @type {const} */ ({
+  bookmarks: 'bookmarks.json',
+  clips: 'clips.json',
+  progress: 'progress.json',
+  profiles: 'profiles.json',
+  subtitles: 'subtitles.json',
+});
+
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+async function apiExport(req, res) {
+  /** @type {Record<string, unknown>} */
+  const bundle = { _v: 1, app: 'lan-video-player', exportedAt: new Date().toISOString() };
+  for (const [key, file] of Object.entries(EXPORT_FILES)) {
+    try {
+      bundle[key] = JSON.parse(await fsp.readFile(path.join(config.dataDir, file), 'utf8'));
+    } catch {
+      bundle[key] = null;
+    }
+  }
+  const body = Buffer.from(JSON.stringify(bundle, null, 1), 'utf8');
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': String(body.byteLength),
+    'Content-Disposition': `attachment; filename="lanplayer-backup-${stamp}.json"`,
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+/**
+ * 导入备份：先全部落盘，再重新加载各 store，失败的文件保持原样。
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+async function apiImport(req, res) {
+  /** @type {any} */
+  let bundle;
+  try {
+    bundle = await readJson(req, 32 * 1024 * 1024);
+  } catch (err) {
+    return json(res, 400, { ok: false, error: `备份文件读取失败：${errorText(err)}` });
+  }
+  if (!bundle || bundle._v !== 1 || bundle.app !== 'lan-video-player') {
+    return json(res, 400, { ok: false, error: '不是本服务导出的备份文件' });
+  }
+
+  /** @type {string[]} */
+  const written = [];
+  try {
+    for (const [key, file] of Object.entries(EXPORT_FILES)) {
+      const value = bundle[key];
+      if (!value || typeof value !== 'object') continue;
+      await writeJsonAtomic(path.join(config.dataDir, file), value);
+      written.push(key);
+    }
+  } catch (err) {
+    return json(res, 500, { ok: false, error: `写入失败：${errorText(err)}` });
+  }
+
+  await Promise.all([progress.reload(), profiles.reload(), localsubs.load(), bookmarks.load(), clips.load()]);
+  await library.startScan();
+  return json(res, 200, { ok: true, imported: written });
+}
+
+/**
  * PUT /api/subs/<id>/local?name=<文件名>
  * body 就是字幕原始字节（不走 multipart）
  * @param {http.IncomingMessage} req
@@ -732,6 +1173,55 @@ async function apiLocalSubPut(req, res, url, id) {
 }
 
 /**
+ * 剪辑字幕：把每个片段的源字幕裁出来，按累计时长平移到剪辑时间轴，再按语言合并。
+ * 结果按 clip.updatedAt + layout 时长缓存，改剪辑后自动失效。
+ * @param {import('./library.mjs').MediaItem} item
+ * @param {import('./library.mjs').SubFile} sub
+ * @returns {Promise<string>}
+ */
+async function clipSubtitleVtt(item, sub) {
+  const clip = clips.get(item.id);
+  if (!clip || !sub.map?.length) throw new Error('这条剪辑没有可用字幕');
+  const layout = await clips.layout(item.id);
+
+  const cacheDir = path.join(config.cacheDir, 'clips', 'subs');
+  const key = `${item.id}-${String(sub.key).replace(/[^\w-]/g, '_')}-${clip.updatedAt}-${Math.round(layout.duration * 1000)}-v2`;
+  const cacheFile = path.join(cacheDir, `${key}.vtt`);
+  try {
+    return await fsp.readFile(cacheFile, 'utf8');
+  } catch {
+    /* 未命中缓存 */
+  }
+
+  /** @type {string[]} */
+  const chunks = [];
+  let cum = 0;
+  for (let k = 0; k < clip.segments.length; k++) {
+    const seg = clip.segments[k];
+    const actual = layout.segments?.[k];
+    const start = actual?.start ?? seg.start;
+    const end = actual?.end ?? seg.end;
+    const duration = actual?.duration ?? Math.max(0, end - start);
+
+    for (const m of sub.map.filter((x) => x.segmentIndex === k)) {
+      const source = library.get(m.itemId);
+      const sourceSub = source?.subs[m.subIndex];
+      if (!sourceSub?.absPath) continue;
+      const raw = await toVttText(sourceSub.absPath, config.cacheDir);
+      const sliced = sliceVtt(raw, start, end).replace(/^\uFEFF?WEBVTT[^\n]*\n+/, '');
+      if (!sliced.trim()) continue;
+      chunks.push(shiftVtt(sliced, cum));
+    }
+    cum += duration;
+  }
+
+  const vtt = sortVtt(`WEBVTT\n\n${chunks.join('\n').trim()}\n`);
+  await fsp.mkdir(cacheDir, { recursive: true });
+  await fsp.writeFile(cacheFile, vtt, 'utf8');
+  return vtt;
+}
+
+/**
  * GET /api/subs/<id>/<index>?offset=<秒>
  * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
@@ -740,12 +1230,13 @@ async function apiLocalSubPut(req, res, url, id) {
  */
 async function apiSubs(req, res, url, parts) {
   const [id, rawIndex] = parts;
-  const item = id ? library.get(id) : null;
+  const item = id ? resolveItem(id) : null;
   if (!item) return sendStatus(res, 404, '视频不存在');
+  if (item.source === 'vault' && !auth.verify(req, url)) return sendStatus(res, 403, '保险箱内容需要管理权限');
   const index = Number.parseInt(rawIndex ?? '', 10);
   const sub = Number.isInteger(index) ? item.subs[index] : undefined;
   if (!sub) return sendStatus(res, 404, '字幕不存在');
-  if (!haveFfmpeg && (sub.ext === '.ass' || sub.ext === '.ssa')) {
+  if (item.source !== 'clip' && !haveFfmpeg && (sub.ext === '.ass' || sub.ext === '.ssa')) {
     return sendStatus(res, 503, 'ASS 字幕需要 ffmpeg 转换');
   }
 
@@ -754,7 +1245,9 @@ async function apiSubs(req, res, url, parts) {
   const offset = Number.isFinite(offsetRaw) ? Math.max(-86_400, Math.min(86_400, offsetRaw)) : 0;
 
   try {
-    const base = await toVttText(sub.absPath, config.cacheDir);
+    const base = item.source === 'clip'
+      ? await clipSubtitleVtt(item, sub)
+      : await toVttText(sub.absPath, config.cacheDir);
     const body = Buffer.from(shiftVtt(base, offset), 'utf8');
     res.writeHead(200, {
       'Content-Type': 'text/vtt; charset=utf-8',
@@ -764,7 +1257,15 @@ async function apiSubs(req, res, url, parts) {
     });
     res.end(body);
   } catch (err) {
-    console.error('[subs] 转换失败', sub.absPath, err);
+    if (err instanceof PendingError) {
+      res.writeHead(503, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Retry-After': '2',
+        'Cache-Control': 'no-store',
+      });
+      return res.end('剪辑还在准备');
+    }
+    console.error('[subs] 转换失败', item.id, err);
     sendStatus(res, 500, `字幕转换失败：${err instanceof Error ? err.message : err}`);
   }
 }
@@ -978,6 +1479,14 @@ async function apiFsList(res, url) {
 async function serveMedia(req, res, url, id) {
   const item = resolveItem(id);
   if (!item) return sendStatus(res, 404, '视频不存在');
+  if (item.source === 'vault' && !auth.verify(req, url)) return sendStatus(res, 403, '保险箱内容需要管理权限');
+
+  const shareRaw = url.searchParams.get('share');
+  if (shareRaw) {
+    const payload = verifyShare(shareRaw);
+    if (!payload || payload.i !== item.id) return sendStatus(res, 403, '分享链接已失效');
+    if (url.searchParams.get('dl') === '1' && !payload.d) return sendStatus(res, 403, '这个分享链接不允许下载');
+  }
 
   if (item.source === 'clip') {
     if (url.searchParams.get('probe') === '1') {
@@ -1028,6 +1537,7 @@ async function serveMedia(req, res, url, id) {
 async function serveThumb(req, res, id) {
   const item = resolveItem(id);
   if (!item) return sendStatus(res, 404, '视频不存在');
+  if (item.source === 'vault' && !auth.verify(req)) return sendStatus(res, 403, '保险箱内容需要管理权限');
   if (!thumbs.enabled) return sendStatus(res, 404, '缩略图不可用');
   try {
     // 剪辑的封面 = 第一段里的一帧
@@ -1050,6 +1560,7 @@ async function serveThumb(req, res, id) {
 async function servePreview(req, res, url, id) {
   const item = resolveItem(id);
   if (!item) return sendStatus(res, 404, '视频不存在');
+  if (item.source === 'vault' && !auth.verify(req, url)) return sendStatus(res, 403, '保险箱内容需要管理权限');
   if (!thumbs.enabled) return sendStatus(res, 404, '预览不可用');
   const t = Number(url.searchParams.get('t') ?? '0');
   if (!Number.isFinite(t) || t < 0) return sendStatus(res, 400, '时间点无效');
@@ -1086,6 +1597,7 @@ async function serveStatic(req, res, pathname) {
   else if (rel === 'watch' || rel.startsWith('watch/')) rel = 'watch.html'; // /watch/:id 走前端路由
   else if (rel === 'vault' || rel.startsWith('vault/')) rel = 'vault.html';
   else if (rel === 'bookmarks' || rel.startsWith('bookmarks/')) rel = 'bookmarks.html';
+  else if (rel === 'series' || rel.startsWith('series/')) rel = 'series.html';
 
   const abs = path.resolve(PUBLIC_DIR, rel);
   if (abs !== PUBLIC_DIR && !abs.startsWith(PUBLIC_DIR + path.sep)) {
@@ -1112,8 +1624,8 @@ const NATIVE_CONTAINER = new Set(['.mp4', '.m4v', '.webm', '.mov', '.mkv', '.ts'
  * @param {import('./library.mjs').MediaItem} item
  * @param {boolean} [slim] 用于上一集/下一集的精简结构
  */
-function publicItem(item, slim = false) {
-  const p = progress.get(item.id);
+function publicItem(item, slim = false, profile = 'default') {
+  const p = progress.getFor(profile, item.id);
   /** @type {Record<string, unknown>} */
   const base = {
     id: item.id,
@@ -1196,6 +1708,7 @@ function safeDecode(value) {
 
 const port = await listenWithFallback(config.port, config.host);
 printBanner(port);
+void cleanupStorage();
 
 if (config.rescanMinutes > 0) {
   const timer = setInterval(async () => {
@@ -1244,6 +1757,9 @@ async function listenWithFallback(start, host) {
  */
 function printBanner(port) {
   const lan = lanAddresses();
+  // 优先展示真实局域网地址（192.168 / 10 / 172.16–31），避免 VPN 虚拟网卡排在前面
+  const preferred =
+    lan.find((a) => /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(a.address)) ?? lan[0];
   const lines = [
     '',
     '  ▶ 局域网视频播放器已启动',
@@ -1256,6 +1772,12 @@ function printBanner(port) {
     `    缓存目录  ${path.relative(PROJECT_ROOT, config.cacheDir) || '.'}`,
     `    保险箱    ${path.relative(PROJECT_ROOT, config.vaultDir) || '.'}`,
     `    配置文件  ${config.configPath ? path.relative(PROJECT_ROOT, config.configPath) : '（未使用，默认 media/）'}`,
+    ...(auth.hasPin()
+      ? ['    管理入口  已启用 PIN（在网页顶栏点锁图标解锁）']
+      : [
+          `    管理链接  ${preferred ? `http://${preferred.address}:${port}` : `http://127.0.0.1:${port}`}/?token=${auth.token}`,
+          '              打开一次即可，之后浏览器会记住（30 天）',
+        ]),
     '',
     '    手机 / 电视 / 平板连同一个 Wi-Fi，用浏览器打开上面的局域网地址即可。',
     '    按 Ctrl+C 退出。',
@@ -1286,6 +1808,7 @@ for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM'])) {
     transcoder.shutdown();
     encoder.shutdown();
     vault.shutdown();
+    library.shutdown();
     void clips.flush();
     progress.flush().finally(() => process.exit(0));
     setTimeout(() => process.exit(0), 1500).unref();

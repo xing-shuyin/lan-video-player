@@ -349,8 +349,53 @@ export class Clips {
       acodec: layout?.audio ? 'aac' : '',
       playback: 'ok',
       source: 'clip',
-      subs: [],
+      subs: this.#clipSubs(clip),
     }));
+  }
+
+  /**
+   * 剪辑的字幕：按语言合并各源片的字幕。片段时间轴互不重叠，所以同一语言不会撞车。
+   * @param {ClipProject} clip
+   * @returns {Array<{absPath: string, label: string, lang: string, ext: string, key: string, source: 'clip', map: Array<{segmentIndex: number, itemId: string, subIndex: number}>}>}
+   */
+  #clipSubs(clip) {
+    /** @type {Map<string, {lang: string, label: string, map: Array<{segmentIndex: number, itemId: string, subIndex: number}>}>} */
+    const groups = new Map();
+    const sourceIds = new Set(clip.segments.map((s) => s.itemId));
+
+    clip.segments.forEach((seg, segmentIndex) => {
+      const item = this.#library.get(seg.itemId);
+      if (!item) return;
+      item.subs.forEach((sub, subIndex) => {
+        const lang = sub.lang || 'und';
+        let group = groups.get(lang);
+        if (!group) {
+          group = { lang, label: sub.label, map: [] };
+          groups.set(lang, group);
+        }
+        group.map.push({ segmentIndex, itemId: seg.itemId, subIndex });
+      });
+    });
+
+    return [...groups.values()].map((g) => {
+      const merged = sourceIds.size > 1;
+      const label = !merged
+        ? g.label
+        : g.lang === 'zh'
+          ? '中文（合并）'
+          : g.lang === 'en'
+            ? 'English（合并）'
+            : `${g.label}（合并）`;
+      return {
+        absPath: '',
+        label,
+        lang: g.lang,
+        ext: '.vtt',
+        key: `clip:${g.lang}`,
+        source: /** @type {'clip'} */ ('clip'),
+        map: g.map,
+      };
+    });
   }
 
   /** @returns {MediaItem[]} */

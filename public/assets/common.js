@@ -29,6 +29,9 @@ const ICONS = /** @type {Record<string, string>} */ ({
   backward: '<path d="M4 11a8 8 0 1 1 2.4 6.3"/><path d="M4 4.5V11h6.2"/>',
   forward: '<path d="M20 11a8 8 0 1 0-2.4 6.3"/><path d="M20 4.5V11h-6.2"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/>',
+  lock: '<rect x="4.5" y="10.5" width="15" height="9.5" rx="2.4"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"/>',
+  unlock: '<rect x="4.5" y="10.5" width="15" height="9.5" rx="2.4"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 6.7-1.3"/>',
+  share: '<circle cx="6" cy="12" r="2.4"/><circle cx="18" cy="6" r="2.4"/><circle cx="18" cy="18" r="2.4"/><path d="M8.2 10.9l7.6-3.7M8.2 13.1l7.6 3.7"/>',
   download: '<path d="M12 4v10.5"/><path d="M7.6 10.4L12 14.8l4.4-4.4"/><path d="M4.5 19.5h15"/>',
   keyboard: '<rect x="2.5" y="6.5" width="19" height="11" rx="2.5"/><path d="M7 10h.01M11 10h.01M15 10h.01M17 10h.01M7 14h10"/>',
   grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>',
@@ -152,6 +155,7 @@ export async function getJSON(url) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const res = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      if (res.status === 401) window.dispatchEvent(new CustomEvent('auth:required'));
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
       return await res.json();
     } catch (err) {
@@ -185,6 +189,7 @@ export async function postJSON(url, body) {
  */
 export async function requestJSON(url, init = {}) {
   const res = await fetch(url, init);
+  if (res.status === 401) window.dispatchEvent(new CustomEvent('auth:required'));
   /** @type {any} */
   let data = null;
   try {
@@ -244,6 +249,18 @@ export function toast(html, ok = true) {
 
 /** @type {number|undefined} */
 let toastTimer;
+
+/** 本设备当前观看档案（只影响请求参数，服务端仍然会做合法性校验） */
+export function profileId() {
+  const id = String(store.get('profile', 'default') ?? 'default');
+  return /^[a-zA-Z0-9_-]{1,32}$/.test(id) ? id : 'default';
+}
+
+/** @param {string} id */
+export function setProfileId(id) {
+  store.set('profile', id);
+}
+
 
 /** 本地存储读写（隐私模式下可能抛异常） */
 export const store = {

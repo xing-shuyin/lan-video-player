@@ -239,6 +239,39 @@ export class Vault {
   }
 
   /**
+   * 网页上传：把已经落盘的临时文件收进保险箱（不再要求源路径在允许目录里）
+   * @param {string} tmpPath
+   * @param {string} originalName
+   * @returns {Promise<VaultItem>}
+   */
+  async adopt(tmpPath, originalName) {
+    const name = path.basename(String(originalName || tmpPath));
+    const ext = path.extname(name).toLowerCase();
+    if (!VIDEO_EXTS.has(ext)) throw new Error(`只支持视频文件（${ext || '无扩展名'} 不支持）`);
+    const stat = await fsp.stat(tmpPath);
+    if (!stat.isFile() || stat.size === 0) throw new Error('空文件，已跳过');
+
+    const id = randomBytes(6).toString('hex');
+    const dir = path.join(this.#filesDir, id);
+    await fsp.mkdir(dir, { recursive: true });
+    await moveFile(tmpPath, path.join(dir, name));
+
+    const item = /** @type {VaultItem} */ ({
+      id,
+      name,
+      ext,
+      size: stat.size,
+      mtime: Math.floor(stat.mtimeMs),
+      importedAt: Date.now(),
+      originalPath: '（网页上传）',
+    });
+    this.#items.push(item);
+    await this.#persist();
+    await this.#hide();
+    return item;
+  }
+
+  /**
    * @param {string} src
    * @returns {string|null} 有问题就返回原因
    */

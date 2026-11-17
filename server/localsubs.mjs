@@ -43,6 +43,7 @@ export class LocalSubs {
   }
 
   async load() {
+    this.#items.clear();
     const { data } = await readVersioned(this.#file, {
       version: 1,
       empty: () => ({ _v: 1, items: {} }),

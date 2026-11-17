@@ -621,6 +621,13 @@ img {
   color: #fff;
 }
 
+.card-sub {
+  margin-top: 5px;
+  color: var(--accent-2);
+  font-size: 11.5px;
+  letter-spacing: 0.01em;
+}
+
 .card-meta {
   display: flex;
   align-items: center;
@@ -2304,6 +2311,16 @@ body.player {
   height: 11px;
 }
 
+.badge-tag--series {
+  background: rgba(56, 110, 190, 0.9);
+  color: #eaf2ff;
+}
+
+.badge-tag--series .icon {
+  width: 11px;
+  height: 11px;
+}
+
 @media (max-width: 640px) {
   .clip-panel {
     right: 10px;
@@ -3642,4 +3659,460 @@ body.player {
   .bm-grid {
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   }
+}
+
+/* ── 观看档案 ─────────────────────────────────────────────── */
+.profile-select {
+  max-width: 128px;
+}
+
+.profile-select select {
+  height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.profile-select select:empty {
+  display: none;
+}
+
+.profile-list {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+  padding: 0;
+  max-height: 300px;
+  overflow: auto;
+  list-style: none;
+}
+
+.profile-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.profile-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.profile-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.profile-row .mini-btn {
+  flex: none;
+}
+
+.profile-new {
+  display: flex;
+  gap: 8px;
+}
+
+.profile-new .sheet-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ── 剧集页 ───────────────────────────────────────────────── */
+.series-page {
+  padding: 24px 0 64px;
+}
+
+.series-head {
+  display: flex;
+  gap: 22px;
+  align-items: flex-start;
+  padding: 10px 0 24px;
+}
+
+.series-cover {
+  flex: none;
+  width: min(260px, 38vw);
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #101219;
+  border: 1px solid var(--line);
+}
+
+.series-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.3s var(--ease);
+}
+
+.series-cover img.is-loaded {
+  opacity: 1;
+}
+
+.series-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.series-info h1 {
+  margin: 2px 0 8px;
+  font-size: clamp(20px, 3vw, 28px);
+  font-weight: 660;
+  letter-spacing: -0.01em;
+}
+
+.series-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 16px;
+  color: var(--text-mute);
+  font-size: 12.5px;
+}
+
+.series-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.season-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 14px;
+  padding-bottom: 2px;
+}
+
+.season-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-dim);
+  font-size: 12.5px;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+
+.season-tab:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.season-tab.is-on {
+  color: #08111f;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.season-count {
+  font-size: 11px;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+.ep-list {
+  display: grid;
+  gap: 8px;
+}
+
+.ep-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.028);
+  transition: background 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+
+.ep-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--line-strong);
+}
+
+.ep-row.is-finished {
+  opacity: 0.62;
+}
+
+.ep-thumb {
+  position: relative;
+  flex: none;
+  width: clamp(96px, 16vw, 148px);
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #101219;
+}
+
+.ep-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ep-num {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(6, 8, 14, 0.78);
+  color: #fff;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.ep-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.ep-title {
+  font-size: 14px;
+  font-weight: 560;
+  color: var(--text);
+}
+
+.ep-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--text-mute);
+  font-size: 12px;
+}
+
+.ep-progress {
+  height: 3px;
+  margin-top: 8px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+
+.ep-progress i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+}
+
+.ep-flag {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  color: var(--text-dim);
+}
+
+.ep-row:hover .ep-flag {
+  color: #fff;
+  border-color: var(--line-strong);
+}
+
+.ep-flag .icon {
+  width: 15px;
+  height: 15px;
+}
+
+@media (max-width: 640px) {
+  .series-head {
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .series-cover {
+    width: 100%;
+    max-width: 320px;
+  }
+
+  .ep-row {
+    gap: 10px;
+  }
+
+  .ep-meta {
+    font-size: 11.5px;
+  }
+}
+
+/* 访客模式：破坏性入口直接隐藏（服务端仍会拒绝） */
+body.is-guest #profileManage,
+body.is-guest #refresh,
+body.is-guest #renameBtn,
+body.is-guest #deleteBtn,
+body.is-guest #clipBtn,
+body.is-guest #importSel,
+body.is-guest #importAll,
+body.is-guest #watchCurrent,
+body.is-guest #collectNow,
+body.is-guest [data-restore],
+body.is-guest [data-delete] {
+  display: none !important;
+}
+
+/* ── 上传 ─────────────────────────────────────────────────── */
+.pane-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.upload-panel {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 60;
+  width: min(360px, calc(100vw - 24px));
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: rgba(14, 16, 22, 0.97);
+  box-shadow: var(--shadow-pop);
+  backdrop-filter: blur(14px);
+}
+
+.up-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.up-x {
+  color: var(--text-mute);
+  font-size: 11.5px;
+}
+
+.up-x:hover {
+  color: var(--text);
+}
+
+.up-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5px 8px;
+  margin-top: 9px;
+}
+
+.up-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.up-pct {
+  font-size: 11px;
+  color: var(--text-mute);
+  font-variant-numeric: tabular-nums;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.up-bar {
+  grid-column: 1 / -1;
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.up-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width 0.2s var(--ease);
+}
+
+body.is-dropping::after {
+  content: '松开即可上传到媒体库';
+  position: fixed;
+  inset: 14px;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--accent);
+  border-radius: 16px;
+  background: rgba(8, 12, 20, 0.72);
+  color: #dbe7ff;
+  font-size: 15px;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+
+body.is-guest #uploadBtn,
+body.is-guest #vaultUpload {
+  display: none !important;
+}
+
+/* ── 扫码 / 分享 ─────────────────────────────────────────── */
+.qr-form {
+  text-align: center;
+}
+
+.qr-form img {
+  display: block;
+  width: min(264px, 70vw);
+  height: auto;
+  margin: 8px auto 12px;
+  padding: 8px;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.qr-form .sheet-note {
+  word-break: break-all;
+}
+
+body.is-guest #shareBtn {
+  display: none !important;
+}
+
+/* 通过分享链接观看：隐藏所有管理动作 */
+body.is-share #renameBtn,
+body.is-share #deleteBtn,
+body.is-share #shareBtn,
+body.is-share #clipBtn,
+body.is-share #watchedBtn {
+  display: none !important;
+}
+
+/* ── 备份 ─────────────────────────────────────────────────── */
+.backup-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+body.is-guest .admin-only {
+  display: none !important;
 }

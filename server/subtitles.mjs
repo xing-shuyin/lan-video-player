@@ -134,6 +134,86 @@ export function shiftVtt(vtt, offset) {
 }
 
 /**
+ * 截取某个时间窗口内的字幕，并把时间轴平移到从 0 开始。
+ * 剪辑字幕按段裁切时用：cue 跨过切点会被截断，整条落在窗口外的丢弃。
+ * @param {string} vtt
+ * @param {number} start 窗口起点（秒）
+ * @param {number} end 窗口终点（秒）
+ * @returns {string}
+ */
+export function sliceVtt(vtt, start, end) {
+  const from = Math.max(0, Number(start) || 0);
+  const to = Math.max(from, Number(end) || 0);
+  const lines = vtt.replace(/\r\n?/g, '\n').split('\n');
+  /** @type {string[]} */
+  const out = ['WEBVTT', ''];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = (lines[i] ?? '').trim();
+    const m = /^(\d{1,3}(?::\d{2}){1,2}\.\d{3})[ \t]*-->[ \t]*(\d{1,3}(?::\d{2}){1,2}\.\d{3})(.*)$/.exec(line);
+    if (!m) continue;
+
+    const a = parseTimestamp(m[1] ?? '');
+    const b = parseTimestamp(m[2] ?? '');
+    if (b <= from) {
+      // 整条在窗口前，跳过它的正文
+      while (i + 1 < lines.length && (lines[i + 1] ?? '').trim() !== '') i++;
+      continue;
+    }
+
+    /** @type {string[]} */
+    const body = [];
+    while (i + 1 < lines.length && (lines[i + 1] ?? '').trim() !== '') {
+      body.push(lines[++i] ?? '');
+    }
+
+    if (a >= to) continue;
+    const ca = Math.max(a, from) - from;
+    const cb = Math.min(b, to) - from;
+    if (cb - ca < 0.001) continue;
+
+    out.push(`${formatVttTime(ca)} --> ${formatVttTime(cb)}${m[3] ?? ''}`);
+    out.push(...body, '');
+  }
+
+  return out.join('\n');
+}
+
+/**
+ * 按开始时间排序所有 cue（合并多条字幕轨后必须做，WebVTT 要求按时间递增）。
+ * @param {string} vtt
+ * @returns {string}
+ */
+export function sortVtt(vtt) {
+  const lines = vtt.replace(/\r\n?/g, '\n').split('\n');
+  /** @type {Array<{start: number, order: number, timing: string, body: string[]}>} */
+  const cues = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = (lines[i] ?? '').trim();
+    const m = /^(\d{1,3}(?::\d{2}){1,2}\.\d{3})[ \t]*-->[ \t]*(\d{1,3}(?::\d{2}){1,2}\.\d{3})(.*)$/.exec(line);
+    if (!m) continue;
+    /** @type {string[]} */
+    const body = [];
+    while (i + 1 < lines.length && (lines[i + 1] ?? '').trim() !== '') {
+      body.push(lines[++i] ?? '');
+    }
+    if (!body.length) continue;
+    cues.push({
+      start: parseTimestamp(m[1] ?? ''),
+      order: cues.length,
+      timing: `${m[1]} --> ${m[2]}${m[3] ?? ''}`,
+      body,
+    });
+  }
+
+  cues.sort((a, b) => a.start - b.start || a.order - b.order);
+  const out = ['WEBVTT', ''];
+  for (const cue of cues) out.push(cue.timing, ...cue.body, '');
+  return out.join('\n');
+}
+
+/**
  * @param {string} ts 例如 00:01:02.500 或 01:02.500
  * @returns {number} 秒
  */

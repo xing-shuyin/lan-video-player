@@ -103,6 +103,7 @@ export {};
  * @property {string|null} error
  * @property {Array<{ name: string, path: string }>} roots
  * @property {TranscodeCaps|null} transcode
+ * @property {boolean} [locked] 未解锁且有保险箱内容
  * @property {number} count
  * @property {Item[]} items
  */

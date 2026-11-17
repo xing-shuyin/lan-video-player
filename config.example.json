@@ -14,5 +14,9 @@
   "thumbWidth": 640,
   "probeConcurrency": 4,
   "thumbConcurrency": 2,
+  "rescanMinutes": 15,
+  "watchFs": true,
+  "maxUploadMB": 8192,
+  "trashDays": 30,
   "vaultDir": ".vault"
 }

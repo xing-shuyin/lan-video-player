@@ -1,6 +1,7 @@
 // 媒体库：递归扫描 + 元数据缓存 + 字幕配对 + 稳定 ID
 import path from 'node:path';
 import fsp from 'node:fs/promises';
+import { watch } from 'node:fs';
 import { sha1, Pool } from './util.mjs';
 import { probe } from './ffmpeg.mjs';
 import { parseEntry } from './title.mjs';
@@ -33,7 +34,8 @@ const SKIP_DIRS = new Set([
  * @property {string} lang
  * @property {string} ext
  * @property {string} key 稳定标识（目录外挂 vs 用户上传）
- * @property {'sidecar'|'local'|'embedded'} source
+ * @property {'sidecar'|'local'|'embedded'|'clip'} source
+ * @property {Array<{segmentIndex: number, itemId: string, subIndex: number}>} [map] 仅剪辑字幕：按段的源字幕映射
  */
 
 /**
@@ -88,9 +90,17 @@ export class Library {
 
   /** @type {Promise<void>|null} */
   #running = null;
+  /** @type {Array<import('node:fs').FSWatcher>} */
+  #watchers = [];
+  /** @type {NodeJS.Timeout|null} */
+  #watchTimer = null;
+  /** @type {boolean} */
+  #watchStarted = false;
+  /** @type {boolean} */
+  #watchEnabled;
 
   /**
-   * @param {{ roots: Array<{name:string,path:string}>, dataDir: string, probeConcurrency?: number, vaultProvider?: () => Array<{id: string, absPath: string, name: string, ext: string, size: number, mtime: number}>, localSubsProvider?: (itemId: string) => Array<{absPath: string, label: string, lang: string, ext: string, key: string, source: 'local'}> }} config
+   * @param {{ roots: Array<{name:string,path:string}>, dataDir: string, probeConcurrency?: number, vaultProvider?: () => Array<{id: string, absPath: string, name: string, ext: string, size: number, mtime: number}>, localSubsProvider?: (itemId: string) => Array<{absPath: string, label: string, lang: string, ext: string, key: string, source: 'local'}>, watchFs?: boolean }} config
    */
   constructor(config) {
     this.#roots = config.roots;
@@ -99,6 +109,44 @@ export class Library {
     // 保险箱里的视频也算媒体库的一部分：导入完就能在首页看到、能直接播
     this.#vaultProvider = config.vaultProvider ?? (() => []);
     this.#localSubsProvider = config.localSubsProvider ?? (() => []);
+    this.#watchEnabled = config.watchFs !== false;
+  }
+
+  /**
+   * 监听媒体目录：拷进来的文件几秒内出现（网络盘不可靠时保留轮询兜底）
+   */
+  watchRoots() {
+    if (!this.#watchEnabled || this.#watchStarted) return;
+    this.#watchStarted = true;
+    for (const root of this.#roots) {
+      try {
+        const watcher = watch(root.path, { recursive: true }, () => this.#scheduleWatchScan());
+        watcher.on('error', (err) => {
+          console.warn(`[library] 目录监听失败（改用轮询）：${root.path}`, err instanceof Error ? err.message : err);
+          watcher.close();
+        });
+        this.#watchers.push(watcher);
+      } catch (err) {
+        console.warn(`[library] 不支持目录监听（改用轮询）：${root.path}`, err instanceof Error ? err.message : err);
+      }
+    }
+    if (this.#watchers.length) console.log(`[library] 已监听 ${this.#watchers.length} 个媒体目录`);
+  }
+
+  #scheduleWatchScan() {
+    if (this.#watchTimer) return;
+    this.#watchTimer = setTimeout(() => {
+      this.#watchTimer = null;
+      void this.startScan();
+    }, 900);
+    this.#watchTimer.unref?.();
+  }
+
+  shutdown() {
+    for (const watcher of this.#watchers) watcher.close();
+    this.#watchers = [];
+    if (this.#watchTimer) clearTimeout(this.#watchTimer);
+    this.#watchTimer = null;
   }
 
   /** @param {string} id */
