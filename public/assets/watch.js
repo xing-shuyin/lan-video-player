@@ -1639,7 +1639,7 @@ function updateHover(ev) {
     state.previewSecond = sec;
     preview.classList.remove('is-ready');
     previewImg.classList.remove('is-loaded');
-    previewImg.src = `/preview/${itemId}?t=${sec}`;
+    previewImg.src = previewUrl(itemId, sec);
   }
 }
 
