@@ -436,6 +436,66 @@ POST   /api/bookmarks/preview      新建时的标题/图标预览
 POST   /api/bookmarks/import       贴浏览器导出的 bookmarks.html
 ```
 
+## 在线片源（njav）
+
+把 njav 的列表页当成一个外部片源来用：抓片单、本地搜索、按需解析可播地址。
+**两种模式可选**，取决于你想要的“快”还是“新”。
+
+```bash
+# ① 全量落地：把「合集」分类的所有分页抓到本地索引（可断点续抓）
+npm run njav -- index --source "https://njavtv.com/dm796/cn/genres/%E5%90%88%E9%9B%86" --all
+npm run njav -- index --source "<同一个 URL>" --pages 10 --resume   # 下次从第 11 页接着抓
+
+# ② 本地搜索：纯读索引，毫秒级，不发网络请求
+npm run njav -- search "丝袜" --mode index
+npm run njav -- search ppr-013 --mode index --json      # JSON 给前端/脚本用
+
+# ③ 实时搜索：现抓站内搜索页，永远最新，但不落盘
+npm run njav -- search "pbd" --mode live --pages 2
+
+# ④ 直接列某个分类前几页（不建索引）
+npm run njav -- list "https://njavtv.com/dm796/cn/genres/%E5%90%88%E9%9B%86" --pages 3
+
+# ⑤ 番号 -> 可播 m3u8（360p / 480p / 720p）
+npm run njav -- resolve pbd-530
+
+# 索引状态 / 已收录来源与进度
+npm run njav -- status
+```
+
+`--mode auto`（默认）会自己挑：本地索引非空就走本地，否则走实时。
+
+### 为什么直链得走代理
+
+真正的片源在 `surrit.com/<uuid>/playlist.m3u8`，但它**只认 `Referer: https://njavtv.com/`**，
+浏览器里改不了这个头，直连一律 403。列表页上的 UUID 也不是它（实测 403 `BucketPunish`），
+所以直链只能按需去详情页解析（每条 1 次请求，约 300ms），索引里不存。
+
+```bash
+npm run njav:proxy                      # 默认 127.0.0.1:18787
+# 拿能直接喂给播放器的地址
+curl "http://127.0.0.1:18787/play?code=pbd-530&format=json"
+# 或把已有 master 交给它中转（会自动改写 m3u8 里的分片地址）
+open "http://127.0.0.1:18787/hls?url=<encodeURIComponent(master)>"```
+
+代理只放行 `surrit.com`，不会变成开放代理。
+
+### 能拿到什么 / 拿不到什么
+
+| 字段 | 来源 | 说明 |
+| --- | --- | --- |
+| 番号 / 标题 / 时长 | 列表页 | 一页约 12 条，站上「合集」共约 1466 页 |
+| 封面 / 预览 mp4 | `fourhoi.com/<番号>/…` | 规律固定，可直接用 |
+| 中文字幕标记 | 番号后缀 `-chinese-subtitle` | 列表页的中字标签是 JS 条件渲染，抓不到 |
+| 女优 | 仅标题里有时会出现 | 列表页不给独立字段，按女优找建议用站内搜索词 |
+| 直链 | 详情页 | 按需解析，见上 |
+
+数据存在 `.data/njav-index.json`（已在 `.gitignore` 里），坏了删掉重抓即可。
+
+> 抓取会伪装 `Referer` 走系统 `curl`：njavtv 的 Cloudflare 按 TLS 指纹判定，Node 原生 `fetch` 稳定 403。
+> 默认 3 并发 + 250ms 抖动，全量 1466 页大约十几分钟；别把并发开太大，容易被拦。
+> 内容版权归原站，这里只是把“翻页点开”变成“本地可搜”，请自己把握使用范围。
+
 ## 常见问题
 
 **为什么有的视频点了很久才开始播？**
@@ -503,6 +563,7 @@ server/
   qr.mjs          二维码 SVG（vendored qrcode-generator）
   tls.mjs         HTTPS 证书校验（SAN 覆盖、有效期）
   vault.mjs       文件保险箱（移动+隐藏、清单、监视目录）
+  njav.mjs        在线片源：列表解析、全量索引、实时抓取、直链解析
   bookmarks.mjs   网站收藏（JSON 存储、抓标题与图标、书签 HTML 导入）
   fsbrowse.mjs    本地目录浏览（只列目录和视频）
 public/
@@ -513,6 +574,9 @@ public/
   bookmarks.html  收藏夹（分组 / 搜索 / 拖动排序 / 导入）
   assets/         原生 JS，无构建步骤
 scripts/gen-cert.mjs  本地 CA + 服务器证书（调用 openssl）
+scripts/njav-list.mjs 在线片源 CLI（index / search / list / resolve / status）
+scripts/njav-crawler.mjs  批量解析直链
+scripts/njav-proxy.mjs    直链中转（伪装 Referer）
   vendor/         hls.js（按需加载，Apache-2.0）+ qrcode-generator（MIT）
 ```
 
