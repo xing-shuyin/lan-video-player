@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>网站收藏 · 四版设计方案</title>
+<meta name="theme-color" content="#07080b">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="proto.css">
+<style>
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 0 28px 120px; }
+
+  /* 页头 ------------------------------------------------------------------ */
+  .hero-top { display: flex; align-items: center; gap: 12px; padding: 24px 0 0; }
+  .hero-top .spacer { flex: 1; }
+  .hero-top .pill { font-size: 11.5px; }
+
+  .hero { padding: 46px 0 30px; max-width: 840px; }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    margin: 0 0 14px; font-size: 11px; font-weight: 650;
+    letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-mute);
+  }
+  .eyebrow::before { content: ""; width: 6px; height: 6px; border-radius: 99px; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+  .hero h1 {
+    font-size: clamp(30px, 4.4vw, 46px); line-height: 1.16; letter-spacing: -0.035em; font-weight: 700;
+  }
+  .hero h1 em {
+    font-style: normal;
+    background: linear-gradient(100deg, #cbc2ff, var(--accent-2));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .hero .lead { margin: 16px 0 0; max-width: 66ch; font-size: 14.5px; line-height: 1.75; color: var(--text-dim); }
+  .hero .facts { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 18px; }
+
+  /* 结论 ------------------------------------------------------------------ */
+  .verdict {
+    position: relative; overflow: hidden;
+    margin: 8px 0 44px; padding: 22px 24px; border-radius: 18px;
+    background:
+      radial-gradient(120% 120% at 0% 0%, rgba(124, 92, 255, 0.16), transparent 60%),
+      linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.02));
+    border: 1px solid rgba(124, 92, 255, 0.3);
+    box-shadow: 0 30px 60px -40px rgba(124, 92, 255, 0.6);
+  }
+  .verdict__top { display: flex; align-items: center; gap: 10px; }
+  .verdict__top .badge {
+    display: grid; place-items: center; height: 22px; padding: 0 9px; border-radius: 999px;
+    background: linear-gradient(135deg, var(--accent), #4a7dff 60%, var(--accent-2));
+    color: #fff; font-size: 11px; font-weight: 700; letter-spacing: 0.04em;
+  }
+  .verdict h2 { font-size: 19px; letter-spacing: -0.02em; }
+  .verdict p { margin: 10px 0 0; max-width: 78ch; color: var(--text-dim); font-size: 13.5px; line-height: 1.75; }
+  .verdict ul { margin: 14px 0 0; padding: 0; list-style: none; display: grid; gap: 7px; }
+  .verdict li { display: flex; gap: 9px; font-size: 13px; color: var(--text-dim); }
+  .verdict li b { color: var(--text); font-weight: 600; }
+  .verdict li .n {
+    flex: 0 0 auto; width: 17px; height: 17px; margin-top: 2px; border-radius: 99px;
+    display: grid; place-items: center; font-size: 10.5px; font-weight: 700;
+    background: rgba(124, 92, 255, 0.22); color: #cbc2ff; border: 1px solid rgba(124, 92, 255, 0.35);
+  }
+
+  /* 方案卡 ---------------------------------------------------------------- */
+  .sec-head { display: flex; align-items: baseline; gap: 10px; margin: 0 0 16px; }
+  .sec-head h2 { font-size: 16px; }
+  .sec-head .sub { font-size: 12.5px; color: var(--text-mute); }
+  .sec-head .spacer { flex: 1; }
+
+  .plans { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  @media (max-width: 900px) { .plans { grid-template-columns: 1fr; } }
+
+  .plan {
+    display: flex; flex-direction: column; overflow: hidden;
+    border-radius: 18px; border: 1px solid var(--line);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.014));
+    box-shadow: var(--shadow-card);
+    transition: border-color 0.2s var(--ease), transform 0.2s var(--ease), box-shadow 0.2s var(--ease);
+  }
+  .plan:hover {
+    transform: translateY(-3px); border-color: rgba(124, 92, 255, 0.42);
+    box-shadow: 0 30px 60px -36px #000;
+  }
+  .plan__shot {
+    position: relative; display: block; aspect-ratio: 16 / 10;
+    overflow: hidden; border-bottom: 1px solid var(--line);
+    background:
+      radial-gradient(90% 70% at 20% 0%, rgba(124, 92, 255, 0.14), transparent 70%),
+      #08090d;
+  }
+  .plan__shot::before {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(100deg, transparent 20%, rgba(255, 255, 255, 0.045) 45%, transparent 70%);
+    background-size: 220% 100%;
+    animation: sweep 1.5s linear infinite;
+  }
+  .plan__shot img {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; object-position: top center;
+    opacity: 0; transition: opacity 0.4s var(--ease), transform 0.3s var(--ease);
+  }
+  .plan__shot.is-ready img { opacity: 1; }
+  .plan:hover .plan__shot img { transform: scale(1.012); }
+  .plan__shot.is-ready::before { display: none; }
+  @keyframes sweep { from { background-position: 140% 0; } to { background-position: -60% 0; } }
+  .plan__open {
+    position: absolute; right: 12px; bottom: 12px; z-index: 2;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 12px; border-radius: 999px;
+    background: rgba(10, 11, 15, 0.78); border: 1px solid var(--line-strong);
+    font-size: 12px; color: var(--text);
+    backdrop-filter: blur(8px);
+    opacity: 0; transform: translateY(4px);
+    transition: opacity 0.18s var(--ease), transform 0.18s var(--ease);
+  }
+  .plan:hover .plan__open { opacity: 1; transform: none; }
+
+  .plan__body { display: flex; flex-direction: column; flex: 1; padding: 16px 18px 16px; }
+  .plan__head { display: flex; align-items: center; gap: 9px; }
+  .tag {
+    display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px;
+    background: rgba(124, 92, 255, 0.18); border: 1px solid rgba(124, 92, 255, 0.34);
+    color: #cbc2ff; font-size: 12px; font-weight: 700;
+  }
+  .plan__head h3 { font-size: 16px; letter-spacing: -0.015em; }
+  .plan__head .pill { margin-left: auto; }
+  .plan__lead { margin: 10px 0 0; font-size: 13px; line-height: 1.7; color: var(--text-dim); }
+  .plan__list { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 5px; }
+  .plan__list li {
+    position: relative; padding-left: 14px; font-size: 12.5px; color: var(--text-mute);
+  }
+  .plan__list li::before {
+    content: ""; position: absolute; left: 2px; top: 8px;
+    width: 4px; height: 4px; border-radius: 99px; background: rgba(255, 255, 255, 0.28);
+  }
+  .plan__list li b { color: var(--text-dim); font-weight: 600; }
+  .plan__foot {
+    display: flex; align-items: center; gap: 10px; margin-top: auto; padding-top: 15px;
+  }
+  .cost { font-size: 11.5px; color: var(--text-mute); }
+  .cost b { color: var(--text-dim); font-weight: 600; }
+  .plan__foot .spacer { flex: 1; }
+  .plan__foot .ghost-btn { height: 30px; font-size: 12px; padding: 0 12px; }
+
+  /* 对比表 ---------------------------------------------------------------- */
+  .table-wrap {
+    overflow-x: auto; border-radius: 16px; border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.02);
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 720px; }
+  th, td { padding: 11px 14px; text-align: left; vertical-align: top; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+  thead th {
+    position: sticky; top: 0; z-index: 1;
+    background: #0e1015; color: var(--text-dim); font-weight: 650; font-size: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  tbody th {
+    width: 132px; color: var(--text-mute); font-weight: 550; font-size: 12px;
+    background: rgba(255, 255, 255, 0.018);
+  }
+  tbody tr:hover td, tbody tr:hover th { background: rgba(124, 92, 255, 0.06); }
+  td b { color: var(--text); font-weight: 600; }
+  tr:last-child th, tr:last-child td { border-bottom: 0; }
+  .dot-row { display: flex; gap: 3px; }
+  .dot-row i { width: 6px; height: 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.16); }
+  .dot-row i.on { background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+
+  /* 接口 ------------------------------------------------------------------ */
+  .api { display: grid; grid-template-columns: 1.05fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { .api { grid-template-columns: 1fr; } }
+  .pane { padding: 16px 18px; border-radius: 16px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.025); }
+  .pane h3 { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 10px; }
+  .pane h3 .icon { color: var(--text-mute); }
+  pre {
+    margin: 0; padding: 13px 14px; border-radius: 12px;
+    background: #0a0b0f; border: 1px solid var(--line);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px; line-height: 1.65; color: #b9c0d0; overflow-x: auto;
+  }
+  pre .k { color: #8fd4ff; }
+  pre .s { color: #b9e6a8; }
+  pre .n { color: #f7b955; }
+  pre .c { color: #5b6274; }
+  .routes { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+  .routes li { display: flex; align-items: baseline; gap: 9px; font-size: 12px; color: var(--text-mute); }
+  .routes code {
+    flex: 0 0 auto; padding: 1px 6px; border-radius: 5px;
+    background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line);
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; color: #d3ccff;
+  }
+  .routes code.del { color: #ff9aa4; background: rgba(255, 93, 108, 0.1); border-color: rgba(255, 93, 108, 0.28); }
+  .routes span { line-height: 1.6; }
+
+  .notes { margin-top: 16px; display: grid; gap: 8px; }
+  .note { display: flex; gap: 9px; font-size: 12.5px; color: var(--text-mute); line-height: 1.65; }
+  .note .icon { flex: 0 0 auto; margin-top: 3px; color: var(--accent-2); }
+  .note b { color: var(--text-dim); font-weight: 600; }
+
+  .next {
+    display: grid; gap: 10px; margin-top: 16px;
+    padding: 18px; border-radius: 16px;
+    border: 1px dashed var(--line-strong); background: rgba(255, 255, 255, 0.015);
+  }
+  .next h3 { font-size: 13.5px; }
+  .steps { display: grid; gap: 8px; counter-reset: s; }
+  .step { display: flex; gap: 10px; font-size: 12.5px; color: var(--text-mute); }
+  .step::before {
+    counter-increment: s; content: counter(s);
+    flex: 0 0 auto; width: 18px; height: 18px; border-radius: 6px;
+    display: grid; place-items: center; font-size: 10.5px; font-weight: 700;
+    background: rgba(255, 255, 255, 0.07); color: var(--text-dim);
+  }
+  .step b { color: var(--text-dim); font-weight: 600; }
+
+  footer.page-foot {
+    margin-top: 44px; padding-top: 18px; border-top: 1px solid var(--line);
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+    font-size: 12px; color: var(--text-mute);
+  }
+  footer .spacer { flex: 1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero-top">
+    <span class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M7 4.6c0-.8.9-1.3 1.6-.9l10.2 6.4c.6.4.6 1.3 0 1.7L8.6 18.3c-.7.4-1.6-.1-1.6-.9z" fill="currentColor" stroke="none"/></svg>
+      </span>
+      局域网影院 · 功能设计
+    </span>
+    <span class="spacer"></span>
+    <span class="pill">4 个方案</span>
+    <span class="pill pill--accent">可离线打开</span>
+  </div>
+
+  <header class="hero">
+    <p class="eyebrow">网站收藏 · Design Proposals</p>
+    <h1>收藏网址，<em>四个位置</em><br>四种打断程度。</h1>
+    <p class="lead">
+      同一份数据模型、同一套设计令牌，只改「收藏长在哪里、什么时候出现」。
+      四版都能点、能搜、能加：把每页右下角的胶囊切过去，对比着看。
+    </p>
+    <div class="facts">
+      <span class="pill">复用 app.css 令牌</span>
+      <span class="pill">零依赖 · 纯 HTML/CSS/JS</span>
+      <span class="pill">数据存服务端 .data/bookmarks.json</span>
+      <span class="pill">手机端均有降级</span>
+    </div>
+  </header>
+
+  <section class="verdict">
+    <div class="verdict__top">
+      <span class="badge">建议</span>
+      <h2>A 负责管理，B 负责入口</h2>
+    </div>
+    <p>
+      收藏是「低频整理 + 高频打开」两件事，硬塞进一个界面必然要牺牲一头。
+      最省事又最耐用的组合是：独立页 A 做分组、搜索、批量整理；顶栏收藏条 + ⌘K 做日常打开，不离开当前页面。
+      两版共用同一份 API，后面想加 C 的首屏磁贴也只是多一个消费方。
+    </p>
+    <ul>
+      <li><span class="n">1</span><span><b>打开成本</b>：从看片页跳到收藏页会中断播放上下文，收藏条只需要一次点击或一个快捷键。</span></li>
+      <li><span class="n">2</span><span><b>整理成本</b>：拖拽分组、批量导入浏览器书签这种事，只有整页放得下。</span></li>
+      <li><span class="n">3</span><span><b>实现成本</b>：A + B 共用一个列表接口，B 只多一个 ⌘K 面板和模糊搜索，不引入新依赖。</span></li>
+    </ul>
+  </section>
+
+  <div class="sec-head">
+    <h2>四个方案</h2>
+    <span class="sub">缩略图是真机截图，点开可交互</span>
+  </div>
+
+  <div class="plans">
+    <article class="plan">
+      <a class="plan__shot" href="a-shelf.html" aria-label="打开方案 A">
+        <img src="preview-a.jpg" alt="方案 A 预览" width="1280" height="800" decoding="sync">
+        <span class="plan__open">打开方案 A
+          <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M8 16L16 8M9 8h7v7"/></svg>
+        </span>
+      </a>
+      <div class="plan__body">
+        <div class="plan__head"><span class="tag">A</span><h3>书架</h3><span class="pill">独立页 /bookmarks</span></div>
+        <p class="plan__lead">把收藏当成第二个媒体库：和「全部视频」同一套骨架，学过一遍就会用。</p>
+        <ul class="plan__list">
+          <li><b>入口</b>：顶栏「收藏」← 一次跳转</li>
+          <li><b>看家本领</b>：网格 / 列表双视图、分组 chips、最近打开、手动排序</li>
+          <li><b>收藏动作</b>：弹层新建，自动抓标题与图标</li>
+        </ul>
+        <div class="plan__foot">
+          <span class="cost">实现成本 <b>中</b> · 约 1 个页面 + 3 个接口</span>
+          <span class="spacer"></span>
+          <a class="ghost-btn" href="a-shelf.html">查看</a>
+        </div>
+      </div>
+    </article>
+
+    <article class="plan">
+      <a class="plan__shot" href="b-omnibar.html" aria-label="打开方案 B">
+        <img src="preview-b.jpg" alt="方案 B 预览" width="1280" height="800" decoding="sync">
+        <span class="plan__open">打开方案 B
+          <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M8 16L16 8M9 8h7v7"/></svg>
+        </span>
+      </a>
+      <div class="plan__body">
+        <div class="plan__head"><span class="tag">B</span><h3>收藏条 + ⌘K</h3><span class="pill">常驻 46px</span></div>
+        <p class="plan__lead">浏览器书签栏的思路：一行常驻，剩下的交给键盘。看片时不用离开当前页。</p>
+        <ul class="plan__list">
+          <li><b>入口</b>：顶栏下方一行 favicon，溢出折进「更多」</li>
+          <li><b>看家本领</b>：⌘K 命令面板，模糊匹配、↑↓ 选择、↵ 打开</li>
+          <li><b>收藏动作</b>：⌥S 收当前页；面板里粘网址回车直接收</li>
+        </ul>
+        <div class="plan__foot">
+          <span class="cost">实现成本 <b>低</b> · 复用现有顶栏，不改路由</span>
+          <span class="spacer"></span>
+          <a class="ghost-btn" href="b-omnibar.html">查看</a>
+        </div>
+      </div>
+    </article>
+
+    <article class="plan">
+      <a class="plan__shot" href="c-tiles.html" aria-label="打开方案 C">
+        <img src="preview-c.jpg" alt="方案 C 预览" width="1280" height="800" decoding="sync">
+        <span class="plan__open">打开方案 C
+          <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M8 16L16 8M9 8h7v7"/></svg>
+        </span>
+      </a>
+      <div class="plan__body">
+        <div class="plan__head"><span class="tag">C</span><h3>磁贴主页</h3><span class="pill">首屏门户</span></div>
+        <p class="plan__lead">把这台机器变成一个可以拿来当浏览器首页的导航站：一屏铺开，拖一下就重排。</p>
+        <ul class="plan__list">
+          <li><b>入口</b>：新标签页 / 首页，常看大磁贴 + 全部收藏</li>
+          <li><b>看家本领</b>：拖拽排序（存本机）、编辑模式、大搜索框</li>
+          <li><b>收藏动作</b>：搜索框粘网址回车即收</li>
+        </ul>
+        <div class="plan__foot">
+          <span class="cost">实现成本 <b>中</b> · 交互最多，收益也最直观</span>
+          <span class="spacer"></span>
+          <a class="ghost-btn" href="c-tiles.html">查看</a>
+        </div>
+      </div>
+    </article>
+
+    <article class="plan">
+      <a class="plan__shot" href="d-drawer.html" aria-label="打开方案 D">
+        <img src="preview-d.jpg" alt="方案 D 预览" width="1280" height="800" decoding="sync">
+        <span class="plan__open">打开方案 D
+          <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M8 16L16 8M9 8h7v7"/></svg>
+        </span>
+      </a>
+      <div class="plan__body">
+        <div class="plan__head"><span class="tag">D</span><h3>右侧收藏栏</h3><span class="pill">常驻侧栏</span></div>
+        <p class="plan__lead">边看边存：侧栏不抢画面，看到片源、影评、字幕站，直接拖进去。</p>
+        <ul class="plan__list">
+          <li><b>入口</b>：右侧 336px 抽屉，可折叠成 64px 图标条</li>
+          <li><b>看家本领</b>：拖拽落点 + 「收件箱」，先收再整理</li>
+          <li><b>收藏动作</b>：⌥S 收当前页 / 拖动链接入栏</li>
+        </ul>
+        <div class="plan__foot">
+          <span class="cost">实现成本 <b>中高</b> · 需要处理与播放器的空间争夺</span>
+          <span class="spacer"></span>
+          <a class="ghost-btn" href="d-drawer.html">查看</a>
+        </div>
+      </div>
+    </article>
+  </div>
+
+  <div class="sec-head" style="margin-top:44px">
+    <h2>横向对比</h2>
+    <span class="sub">挑方案时最该看的几行</span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th></th><th>A 书架</th><th>B 收藏条</th><th>C 磁贴</th><th>D 侧栏</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th>入口位置</th>
+          <td>独立页 <b>/bookmarks</b></td>
+          <td>顶栏下方 <b>一行</b> + ⌘K</td>
+          <td>首页 / 新标签 <b>全屏</b></td>
+          <td>右侧 <b>常驻抽屉</b></td>
+        </tr>
+        <tr>
+          <th>打断当前页</th>
+          <td>会跳走</td>
+          <td><b>不打断</b></td>
+          <td>要回首页</td>
+          <td><b>不打断</b></td>
+        </tr>
+        <tr>
+          <th>整理能力</th>
+          <td><span class="dot-row"><i class="on"></i><i class="on"></i><i class="on"></i></span> 分组 / 排序 / 批量</td>
+          <td><span class="dot-row"><i class="on"></i><i></i><i></i></span> 只能打开</td>
+          <td><span class="dot-row"><i class="on"></i><i class="on"></i><i></i></span> 拖拽排序</td>
+          <td><span class="dot-row"><i class="on"></i><i class="on"></i><i></i></span> 收件箱 + 分组</td>
+        </tr>
+        <tr>
+          <th>首屏占用</th>
+          <td>0，跳转后整页</td>
+          <td>46px</td>
+          <td>整屏</td>
+          <td>336px（可折叠）</td>
+        </tr>
+        <tr>
+          <th>手机端</th>
+          <td>好用</td>
+          <td>可用，⌘K 换成搜索按钮</td>
+          <td>好用，磁贴变两列</td>
+          <td>差 → 改成抽屉浮层</td>
+        </tr>
+        <tr>
+          <th>适合的场景</th>
+          <td>一次性导入 300 个书签后大扫除</td>
+          <td>一天用 20 次的那 8 个站</td>
+          <td>这台机器就是家里的入口页</td>
+          <td>边看片边攒资料</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="sec-head" style="margin-top:44px">
+    <h2>落地要的东西</h2>
+    <span class="sub">四版共用，先写一次</span>
+  </div>
+  <div class="api">
+    <div class="pane">
+      <h3>
+        <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M4 10h16"/></svg>
+        数据模型 .data/bookmarks.json
+      </h3>
+      <pre>{
+  <span class="k">"version"</span>: <span class="n">1</span>,
+  <span class="k">"items"</span>: [
+    {
+      <span class="k">"id"</span>: <span class="s">"b_8f3a"</span>,
+      <span class="k">"url"</span>: <span class="s">"https://github.com"</span>,
+      <span class="k">"title"</span>: <span class="s">"GitHub"</span>,
+      <span class="k">"group"</span>: <span class="s">"开发"</span>,
+      <span class="k">"tags"</span>: [<span class="s">"代码"</span>, <span class="s">"协作"</span>],
+      <span class="k">"note"</span>: <span class="s">""</span>,
+      <span class="k">"order"</span>: <span class="n">12</span>,              <span class="c">// 手动排序用</span>
+      <span class="k">"opens"</span>: <span class="n">128</span>,            <span class="c">// 常看 = 打开次数</span>
+      <span class="k">"createdAt"</span>: <span class="n">1763200000</span>,
+      <span class="k">"lastOpenedAt"</span>: <span class="n">1763212345</span>
+    }
+  ]
+}</pre>
+      <p class="note" style="margin-top:12px">
+        <svg class="icon icon--sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v.01M12 11v5"/></svg>
+        <span>和 <b>progress.json / meta.json</b> 放一起，写盘用现有的原子写（临时文件 + rename），坏了能重建。</span>
+      </p>
+    </div>
+
+    <div class="pane">
+      <h3>
+        <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></svg>
+        接口
+      </h3>
+      <ul class="routes">
+        <li><code>GET</code><span>/api/bookmarks · 列表，带 group / tags 聚合</span></li>
+        <li><code>POST</code><span>/api/bookmarks · 收一条，服务端抓标题、图标</span></li>
+        <li><code>PATCH</code><span>/api/bookmarks/:id · 改名、换组、打标签</span></li>
+        <li><code>POST</code><span>/api/bookmarks/reorder · 传 ids 数组，一次落盘</span></li>
+        <li><code class="del">DELETE</code><span>/api/bookmarks/:id</span></li>
+        <li><code>GET</code><span>/api/favicon?host=github.com · 服务端缓存到 .cache/favicon/，避免跨域与隐私问题</span></li>
+        <li><code>POST</code><span>/api/bookmarks/import · 直接贴 Chrome / Edge 导出的 bookmarks.html</span></li>
+      </ul>
+      <div class="notes">
+        <p class="note">
+          <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M12 3.6l2.5 5.1 5.6.8-4 3.9 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4-3.9 5.6-.8z"/></svg>
+          <span><b>图标不抓也能看</b>：先用域名首字母 + 稳定色相兜底，抓到了再换图，首屏不闪、离线也不空。</span>
+        </p>
+        <p class="note">
+          <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M4 5h16v14H4z"/><path d="M4 10h16"/></svg>
+          <span><b>导入是杀手锏</b>：Netscape 书签 HTML 是纯文本，解析几十行就够，比一个个手动加省 99% 的力。</span>
+        </p>
+        <p class="note">
+          <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M7 12l5 5 5-5M12 4v13"/></svg>
+          <span><b>打开计数</b>：GET 时不要在服务端自增（会被预取污染），前端点击后 PATCH 一次即可。</span>
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="next">
+    <h3>选好之后，我来落地</h3>
+    <div class="steps">
+      <div class="step"><span><b>server/bookmarks.mjs</b>：读写 JSON + 抓标题/图标 + 导入书签，挂到 server/index.mjs 的路由表</span></div>
+      <div class="step"><span><b>public/bookmarks.html</b>（若选 A/C）：复用 app.css，不新增构建步骤</span></div>
+      <div class="step"><span><b>入口与快捷键</b>（若选 B/D）：顶栏加一个按钮 + ⌘K / ⌥S，并补上手机端降级</span></div>
+    </div>
+  </div>
+
+  <footer class="page-foot">
+    <span>设计稿：纯静态 HTML + 本地截图，无外链、无依赖，双击就能看。</span>
+    <span class="spacer"></span>
+    <span>令牌来自 public/assets/app.css</span>
+  </footer>
+</div>
+
+<script src="proto.js"></script>
+<script>
+(function () {
+  "use strict";
+  const { $, $$ } = window.P;
+
+  /* 缩略图解码完再淡入，避免四块空框同时闪 */
+  $$(".plan__shot img").forEach((img) => {
+    const reveal = () => img.closest(".plan__shot").classList.add("is-ready");
+    if (img.complete) reveal();
+    img.addEventListener("load", reveal);
+  });
+})();
+</script>
+</body>
+</html>

@@ -40,6 +40,10 @@ const state = {
   loading: false,
   /** 本地索引条数（status 拿到的） */
   indexTotal: 0,
+  /** 列表请求序号：晚发的请求作废早发的，打字快或抓取收尾都不会丢掉「最后一屏」 */
+  searchSeq: 0,
+  /** 抓取任务的轮询次数（隔几轮补一屏新条目） */
+  polls: 0,
   /** @type {number|null} */
   pollTimer: null,
 };
@@ -68,12 +72,15 @@ async function loadStatus() {
       ? `本地索引 ${total} 条，来源 ${data.sources?.length ?? 0} 个`
       : '本地索引为空：可以搜索实时结果，或抓一个来源进来';
     renderSources(data.sources ?? []);
-    // 有正在跑的任务就接上进度
-    const job = await requestJSON('/api/njav/job').then((r) => r.job).catch(() => null);
-    if (job?.running) watchJob(job);
   } catch {
     els.statPill.textContent = '离线';
   }
+}
+
+/** 有任务在跑就接上进度：刷新页面后进度条不该消失 */
+async function attachJob() {
+  const job = await requestJSON('/api/njav/job').then((r) => r.job).catch(() => null);
+  if (job?.running) watchJob(job);
 }
 
 /** @param {any[]} sources */
@@ -147,13 +154,15 @@ function render() {
 
 function emptyText() {
   if (!state.query && !state.source) {
-    return state.mode === 'index'
-      ? '本地索引还是空的。点右上角「抓取来源」把一个分类抓进来，或者切到「实时」直接搜。'
-      : '输入番号或关键词，从站点现抓。';
+    if (state.mode === 'live') return '输入番号或关键词，从站点现抓。';
+    if (!state.indexTotal) return '本地索引还是空的。点右上角「抓取来源」把一个分类抓进来，或者切到「实时」直接搜。';
+    if (state.chinese) return `本地索引 ${state.indexTotal} 条，但没有一条带中字。关掉「中字」筛选就能看到全部。`;
+    return `本地索引有 ${state.indexTotal} 条，这一屏却没拿到。点「再看一批」再试试。`;
   }
+  const label = state.query ? `「${state.query}」` : '这个来源';
   return state.mode === 'index'
-    ? `本地索引里没有匹配「${state.query}」的条目。试试切到「实时」，或先把相关分类抓进索引。`
-    : `站点没有返回「${state.query}」的结果。`;
+    ? `本地索引里没有匹配${label}的条目。试试切到「实时」，或先把相关分类抓进索引。`
+    : `站点没有返回${label}的结果。`;
 }
 
 /** @param {string} text */
@@ -168,19 +177,45 @@ function showEmpty(text) {
 // ── 搜索 ────────────────────────────────────────────────────────
 
 function updateModeHint() {
-  els.modeHint.innerHTML = state.mode === 'index'
+  if (state.mode === 'live') {
+    els.modeHint.innerHTML = '实时抓取站点搜索页，结果最新但不落盘';
+    els.more.textContent = '再多抓一页';
+    return;
+  }
+  // 没有关键词不是「没结果」，是「翻索引」：说清楚这一屏按什么排的
+  els.modeHint.innerHTML = state.query
     ? `本地索引搜索，毫秒级${state.indexTotal ? `；索引 ${state.indexTotal} 条` : '；索引还是空的'}`
-    : '实时抓取站点搜索页，结果最新但不落盘';
-  els.more.textContent = state.mode === 'index' ? '再看一批' : '再多抓一页';
+    : state.indexTotal
+      ? `索引 ${state.indexTotal} 条 · 最新收录在前`
+      : '索引还是空的，点右上角「抓取来源」搬一个分类进来';
+  els.more.textContent = '再看一批';
+}
+
+/**
+ * 顶部那行提示：有关键词说命中几条，没关键词说清这一屏是什么（最新收录）
+ * @param {any} data
+ * @param {string} q
+ */
+function hintFor(data, q) {
+  if (data.mode === 'index') {
+    const total = Number(data.total ?? 0);
+    return q || state.source
+      ? `本地命中 ${state.items.length} 条（索引 ${total} 条）`
+      : `索引 ${total} 条 · 最新收录在前`;
+  }
+  const note = data.lastPage ? `，站上共 ${esc(String(data.lastPage))} 页` : '';
+  return `实时抓到 ${state.items.length} 条${note}`;
 }
 
 async function doSearch({ append = false } = {}) {
-  if (state.loading) return;
   const q = state.query.trim();
+  // 慢请求不该盖掉新请求：打字打到一半、抓取刚收尾，都以最后一次为准
+  const seq = ++state.searchSeq;
 
   if (state.mode === 'index' && !state.indexTotal) {
     // 索引可能还没加载好，先刷新一次状态
     await loadStatus();
+    if (seq !== state.searchSeq) return;
   }
 
   if (!append) {
@@ -192,31 +227,36 @@ async function doSearch({ append = false } = {}) {
     state.pages = Math.min(6, state.pages + 1);
   }
 
+  // 实时模式没有关键词（也没有来源）就没有可抓的页
+  if (state.mode === 'live' && !q && !state.source) {
+    state.items = [];
+    els.countPill.textContent = '0';
+    render();
+    return;
+  }
+
   setBusy(true);
   try {
     const params = new URLSearchParams({ mode: state.mode, limit: String(state.limit), pages: String(state.pages) });
     if (q) params.set('q', q);
     if (state.source) params.set('source', state.source);
     if (state.chinese) params.set('chinese', '1');
-    if (state.mode === 'live' && !q && !state.source) {
-      state.items = [];
-      render();
-      return;
-    }
 
     const data = await requestJSON(`/api/njav/search?${params}`);
+    if (seq !== state.searchSeq) return;
     state.items = Array.isArray(data.items) ? data.items : [];
     els.countPill.textContent = String(state.items.length);
     render();
-    const note = data.mode === 'live' && data.lastPage ? `，站上共 ${data.lastPage} 页` : '';
-    els.modeHint.innerHTML = `${data.mode === 'index' ? `本地命中 ${state.items.length} 条（索引 ${data.total ?? 0} 条）` : `实时抓到 ${state.items.length} 条${esc(note)}`}`;
+    els.modeHint.innerHTML = hintFor(data, q);
     syncUrl();
   } catch (err) {
+    if (seq !== state.searchSeq) return;
     state.items = [];
+    els.countPill.textContent = '0';
     render();
     showEmpty(err instanceof Error ? err.message : String(err));
   } finally {
-    setBusy(false);
+    if (seq === state.searchSeq) setBusy(false);
   }
 }
 
@@ -255,6 +295,9 @@ function watchJob(job) {
     state.pollTimer = null;
   }
   if (job.running) {
+    // 索引一直在长，列表也该跟着长：隔几轮补一屏，别让人盯着抓取前的旧屏
+    state.polls++;
+    if (state.polls % 8 === 0) void refreshIndexView();
     state.pollTimer = window.setTimeout(async () => {
       try {
         const next = await requestJSON('/api/njav/job');
@@ -265,8 +308,17 @@ function watchJob(job) {
     }, 1200);
   } else {
     els.startIndex.disabled = false;
-    void loadStatus();
+    // 抓完立刻对齐数字与列表，新条目当场就在，不用手动再搜一次
+    void refreshIndexView();
   }
+}
+
+/** 索引被改过（抓取中 / 抓完）：数字、提示、列表一起对齐 */
+async function refreshIndexView() {
+  await loadStatus();
+  if (state.mode !== 'index') return;
+  updateModeHint();
+  await doSearch();
 }
 
 async function startIndex() {
@@ -276,6 +328,7 @@ async function startIndex() {
     return;
   }
   const range = els.sourceRange.value;
+  state.polls = 0;
   els.startIndex.disabled = true;
   els.progress.hidden = false;
   els.progressText.textContent = '提交任务…';
@@ -343,14 +396,14 @@ els.modeSeg.addEventListener('click', (e) => {
   }
   state.source = '';
   updateModeHint();
-  if (state.query || state.items.length) void doSearch();
-  else render();
+  // 空关键词也要拉一次：索引模式翻的是片单，实时模式则清屏并提示
+  void doSearch();
 });
 
 els.chinese.addEventListener('change', () => {
   state.chinese = els.chinese.checked;
   store.set('njav:chinese', state.chinese);
-  if (state.query || state.items.length) void doSearch();
+  void doSearch();
 });
 
 els.chips.addEventListener('click', (e) => {
@@ -386,6 +439,7 @@ els.toggleIndex.addEventListener('click', () => {
   if (open) {
     els.sourceUrl.focus();
     void loadStatus();
+    void attachJob();
   }
 });
 
@@ -420,9 +474,10 @@ async function boot() {
   state.source = source;
   updateModeHint();
   await loadStatus();
+  await attachJob();
 
-  if (q || source) await doSearch();
-  else render();
+  // 空关键词不是「没结果」，是「翻索引」：刷新后默认就该看见片单
+  await doSearch();
 }
 
 void boot();

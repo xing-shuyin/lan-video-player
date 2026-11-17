@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>方案 C · 磁贴主页 —— 网站收藏设计</title>
+<meta name="theme-color" content="#07080b">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="proto.css">
+<style>
+  /* ── 方案 C 专属：把收藏当作打开浏览器后的第一屏 ─────────────────────── */
+  body::before {
+    content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.055) 1px, transparent 0);
+    background-size: 30px 30px;
+    mask-image: linear-gradient(to bottom, #000 0%, transparent 62%);
+    -webkit-mask-image: linear-gradient(to bottom, #000 0%, transparent 62%);
+  }
+
+  .start { max-width: 1240px; margin: 0 auto; padding: 0 28px 96px; }
+
+  .start-top {
+    display: flex; align-items: center; gap: 12px;
+    padding: 22px 0 6px;
+  }
+  .start-top .topbar-actions { gap: 8px; }
+
+  /* Hero ------------------------------------------------------------------ */
+  .hero { padding: 46px 0 34px; max-width: 760px; }
+  .hero__date {
+    display: inline-flex; align-items: center; gap: 8px;
+    margin: 0 0 16px; padding: 4px 11px 4px 8px; border-radius: 999px;
+    background: var(--panel); border: 1px solid var(--line);
+    font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums;
+  }
+  .hero__date b { color: var(--text); font-weight: 600; }
+  .hero__date .dot { width: 5px; height: 5px; border-radius: 99px; background: var(--accent-2); box-shadow: 0 0 8px var(--accent-2); }
+
+  .hero h1 {
+    font-size: clamp(30px, 4.6vw, 46px); line-height: 1.14; letter-spacing: -0.035em;
+    font-weight: 700;
+  }
+  .hero h1 em {
+    font-style: normal;
+    background: linear-gradient(100deg, #cbc2ff, var(--accent-2));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .hero p.sub { margin: 12px 0 0; color: var(--text-dim); font-size: 14px; }
+
+  .omni {
+    display: flex; align-items: center; gap: 11px;
+    height: 54px; margin-top: 24px; padding: 0 8px 0 16px;
+    border-radius: 16px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.03));
+    border: 1px solid var(--line-strong);
+    box-shadow: 0 22px 50px -30px #000, inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    transition: border-color 0.18s var(--ease), box-shadow 0.18s var(--ease);
+  }
+  .omni:focus-within {
+    border-color: rgba(124, 92, 255, 0.55);
+    box-shadow: 0 24px 60px -28px rgba(124, 92, 255, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  }
+  .omni .icon { color: var(--text-mute); width: 19px; height: 19px; }
+  .omni input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: none; font-size: 15px; }
+  .omni input::placeholder { color: var(--text-mute); }
+  .omni .key { height: 26px; min-width: 26px; font-size: 12px; }
+
+  .quick { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 14px; }
+  .quick__label { font-size: 11.5px; color: var(--text-mute); margin-right: 2px; }
+  .quick a {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 28px; padding: 0 10px 0 5px; border-radius: 999px;
+    background: var(--panel); border: 1px solid var(--line);
+    font-size: 12px; color: var(--text-dim);
+    transition: background 0.16s, color 0.16s, border-color 0.16s;
+  }
+  .quick a:hover { background: var(--panel-strong); color: var(--text); border-color: var(--line-strong); }
+
+  /* 分区 ------------------------------------------------------------------ */
+  .sec { margin-top: 34px; }
+  .sec-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+  .sec-head h2 { font-size: 15px; letter-spacing: -0.01em; }
+  .sec-head .count { font-size: 11.5px; color: var(--text-mute); font-variant-numeric: tabular-nums; }
+  .sec-head .spacer { flex: 1; }
+  .sec-head .hint { font-size: 11.5px; color: var(--text-mute); }
+
+  /* 磁贴 ------------------------------------------------------------------ */
+  .tiles {
+    display: grid; gap: 12px;
+    grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+    align-content: start;
+  }
+  .tiles--feature { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+
+  .tile {
+    position: relative; display: flex; flex-direction: column; gap: 10px;
+    padding: 14px 14px 12px; border-radius: 16px; overflow: hidden;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.018));
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-card);
+    transition: transform 0.18s var(--ease), border-color 0.18s var(--ease), box-shadow 0.2s var(--ease);
+  }
+  .tile::before {
+    content: ""; position: absolute; inset: -40% -10% auto -10%; height: 120%;
+    background: radial-gradient(60% 60% at 20% 0%, hsl(var(--h) 85% 60% / 0.22), transparent 70%);
+    opacity: 0; transition: opacity 0.25s var(--ease); pointer-events: none;
+  }
+  .tile:hover {
+    transform: translateY(-3px);
+    border-color: hsl(var(--h) 80% 65% / 0.45);
+    box-shadow: 0 26px 50px -30px #000, 0 0 0 1px hsl(var(--h) 80% 65% / 0.12);
+  }
+  .tile:hover::before { opacity: 1; }
+  .tile__top { display: flex; align-items: center; gap: 10px; }
+  .tile__top .fav { width: 34px; height: 34px; border-radius: 10px; font-size: 14px; }
+  .tile__meta { margin-left: auto; font-size: 10.5px; color: var(--text-mute); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tile__t { min-width: 0; }
+  .tile__t b {
+    display: block; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tile__t span { display: block; font-size: 11.5px; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile__foot {
+    display: flex; align-items: center; gap: 6px; margin-top: auto;
+    padding-top: 8px; border-top: 1px dashed rgba(255, 255, 255, 0.07);
+    font-size: 10.5px; color: var(--text-mute);
+  }
+  .tile__foot .arrow { margin-left: auto; opacity: 0; transform: translate(-2px, 2px); transition: 0.18s var(--ease); color: var(--text); }
+  .tile:hover .tile__foot .arrow { opacity: 1; transform: none; }
+
+  /* 大磁贴 */
+  .tile--big {
+    min-height: 148px; padding: 18px;
+    background:
+      radial-gradient(120% 120% at 8% 0%, hsl(var(--h) 80% 55% / 0.28), transparent 62%),
+      linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.02));
+  }
+  .tile--big .tile__top .fav { width: 44px; height: 44px; border-radius: 13px; font-size: 18px; }
+  .tile--big .tile__t b { font-size: 17px; letter-spacing: -0.02em; }
+  .tile--big .tile__note {
+    margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--text-dim);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+
+
+  /* 编辑 / 拖拽 ---------------------------------------------------------- */
+  .tiles.is-edit .tile { cursor: grab; }
+  .tiles.is-edit .tile:hover { transform: none; }
+  .tile__del {
+    position: absolute; top: 8px; right: 8px; z-index: 2;
+    display: none; place-items: center; width: 22px; height: 22px; border-radius: 7px;
+    background: rgba(255, 93, 108, 0.16); border: 1px solid rgba(255, 93, 108, 0.4); color: #ff9aa4;
+  }
+  .tiles.is-edit .tile__del { display: grid; }
+  .tiles.is-edit .tile { border-style: dashed; border-color: rgba(255, 255, 255, 0.16); }
+  .tiles.is-edit .tile__meta { display: none; }
+  .tile.is-drag { opacity: 0.35; }
+  .tile.is-drop-target { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(124, 92, 255, 0.35); }
+
+  .toolbar { display: flex; align-items: center; gap: 8px; }
+
+  .tile[hidden] { display: none; }
+
+  .flash { animation: flash 0.9s var(--ease); }
+  @keyframes flash {
+    0% { box-shadow: 0 0 0 0 rgba(124, 92, 255, 0.6); }
+    100% { box-shadow: 0 0 0 24px rgba(124, 92, 255, 0); }
+  }
+</style>
+</head>
+<body>
+<div class="start">
+  <div class="start-top">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M7 4.6c0-.8.9-1.3 1.6-.9l10.2 6.4c.6.4.6 1.3 0 1.7L8.6 18.3c-.7.4-1.6-.1-1.6-.9z" fill="currentColor" stroke="none"/></svg>
+      </span>
+      局域网影院
+    </a>
+    <div class="topbar-actions">
+      <a class="ghost-btn hide-sm" href="/">
+        <svg class="icon" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M3.5 9.5h17"/></svg>
+        媒体库
+      </a>
+      <button class="ghost-btn" id="edit-toggle" type="button" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M4 20h4l10-10-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>
+        <span class="hide-sm" id="edit-label">编辑布局</span>
+      </button>
+      <button class="primary-btn" id="new" type="button">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        新建
+      </button>
+    </div>
+  </div>
+
+  <header class="hero">
+    <p class="hero__date"><span class="dot"></span><b id="clock">21:04</b><span id="date">11 月 15 日 星期六</span></p>
+    <h1>晚上好，<em>20 个</em> 站点<br>随手就能到。</h1>
+    <p class="sub">搜索标题、域名或标签；直接粘网址回车就收进来。</p>
+
+    <div class="omni">
+      <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <input id="q" type="search" placeholder="搜索收藏，或粘贴一个网址…" autocomplete="off" spellcheck="false" aria-label="搜索收藏或粘贴网址">
+      <span class="key">↵</span>
+    </div>
+
+    <div class="quick" id="quick"></div>
+  </header>
+
+  <section class="sec">
+    <div class="sec-head">
+      <h2>常看</h2>
+      <span class="count" id="feat-count"></span>
+      <span class="spacer"></span>
+      <span class="hint">按打开次数排</span>
+    </div>
+    <div class="tiles tiles--feature" id="feature"></div>
+  </section>
+
+  <section class="sec">
+    <div class="sec-head">
+      <h2>全部收藏</h2>
+      <span class="count" id="all-count"></span>
+      <span class="spacer"></span>
+      <div class="toolbar">
+        <button class="ghost-btn" id="shuffle" type="button" title="随机打开一个收藏">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M4 7h3l10 10h3M4 17h3L17 7h3"/><path d="M18 4l2 3-2 3M18 14l2 3-2 3"/></svg>
+          <span class="hide-sm">随便逛逛</span>
+        </button>
+      </div>
+    </div>
+    <div class="tiles" id="all"></div>
+    <div class="state" id="empty" hidden>
+      <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <h3>没有这个收藏</h3>
+      <p>按 ↵ 把它加进来，或者换个关键词。</p>
+    </div>
+  </section>
+</div>
+
+<script src="data.js"></script>
+<script src="proto.js"></script>
+<script>
+(function () {
+"use strict";
+const { BOOKMARKS, hostOf, hueOf, letterOf, ago, frequent, titleOf } = window.DATA;
+const { $, esc, toast, mountSwitch } = window.P;
+
+mountSwitch("c-tiles.html");
+
+/* 时钟 */
+const now = new Date();
+$("#clock").textContent = now.toTimeString().slice(0, 5);
+$("#date").textContent = `${now.getMonth() + 1} 月 ${now.getDate()} 日 星期${"日一二三四五六"[now.getDay()]}`;
+const h = now.getHours();
+const greet = h < 5 ? "夜深了" : h < 11 ? "早上好" : h < 14 ? "中午好" : h < 18 ? "下午好" : h < 23 ? "晚上好" : "夜深了";
+document.querySelector(".hero h1").innerHTML =
+  `${greet}，<em>${BOOKMARKS.length} 个</em> 站点<br>随手就能到。`;
+
+/* 常看 */
+const feats = frequent(BOOKMARKS, 3);
+$("#feat-count").textContent = `${feats.length} 个`;
+$("#feature").innerHTML = feats.map((b) => {
+  const hue = hueOf(hostOf(b.url));
+  return `<a class="tile tile--big" style="--h:${hue}" href="${b.url}" target="_blank" rel="noreferrer">
+    <div class="tile__top">
+      <span class="fav" style="--h:${hue}">${letterOf(b.title)}</span>
+      <span class="tile__meta">${b.opens} 次 · ${ago(b.last)}</span>
+    </div>
+    <span class="tile__t"><b>${esc(b.title)}</b><span>${hostOf(b.url)}</span></span>
+    <p class="tile__note">${b.tags.map((t) => "#" + t).join(" ")} — 打开次数最多，放在最顺手的位置。</p>
+  </a>`;
+}).join("");
+
+/* 快捷芯片 */
+$("#quick").innerHTML = `<span class="quick__label">最近</span>` +
+  [...BOOKMARKS].filter((b) => b.last != null).sort((a, b) => a.last - b.last).slice(0, 5)
+    .map((b) => `<a href="${b.url}" target="_blank" rel="noreferrer">
+      <span class="fav fav--xs" style="--h:${hueOf(hostOf(b.url))}">${letterOf(b.title)}</span>${esc(b.title)}</a>`).join("");
+
+/* 全部磁贴 */
+let items = [...BOOKMARKS];
+const all = $("#all");
+$("#all-count").textContent = `${items.length} 个`;
+
+function tileHTML(b) {
+  const hue = hueOf(hostOf(b.url));
+  return `<a class="tile" style="--h:${hue}" href="${b.url}" target="_blank" rel="noreferrer" draggable="true" data-id="${b.id}">
+    <button class="tile__del" type="button" data-del="${b.id}" aria-label="移除 ${esc(b.title)}">
+      <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+    <div class="tile__top">
+      <span class="fav" style="--h:${hue}">${letterOf(b.title)}</span>
+      <span class="tile__meta">${b.group}</span>
+    </div>
+    <span class="tile__t"><b>${esc(b.title)}</b><span>${hostOf(b.url)}</span></span>
+    <span class="tile__foot"><span>${ago(b.last)} · ${b.opens} 次</span>
+      <svg class="icon icon--sm arrow" viewBox="0 0 24 24"><path d="M8 16L16 8M9 8h7v7"/></svg>
+    </span>
+  </a>`;
+}
+function render() {
+  all.innerHTML = items.map(tileHTML).join("");
+  $("#all-count").textContent = `${items.length} 个`;
+  applyFilter();
+}
+
+/* 搜索：磁贴原地隐藏，不重排 —— 位置感不丢 */
+function applyFilter() {
+  const q = ($("#q").value || "").trim().toLowerCase();
+  let shown = 0;
+  all.querySelectorAll(".tile").forEach((el) => {
+    const b = items.find((x) => x.id === el.dataset.id);
+    const hit = !q || (b.title + " " + b.url + " " + b.tags.join(" ")).toLowerCase().includes(q);
+    el.hidden = !hit;
+    if (hit) shown++;
+  });
+  $("#empty").hidden = shown > 0;
+}
+
+/* 编辑模式 + 拖拽排序 */
+let editing = false;
+const editBtn = $("#edit-toggle");
+editBtn.addEventListener("click", () => {
+  editing = !editing;
+  all.classList.toggle("is-edit", editing);
+  editBtn.classList.toggle("is-on", editing);
+  editBtn.setAttribute("aria-pressed", String(editing));
+  $("#edit-label").textContent = editing ? "完成整理" : "编辑布局";
+  if (!editing) toast("顺序已保存在本机");
+});
+
+all.addEventListener("click", (e) => {
+  const del = e.target.closest("[data-del]");
+  if (del) {
+    e.preventDefault();
+    const b = items.find((x) => x.id === del.dataset.del);
+    items = items.filter((x) => x.id !== del.dataset.del);
+    render();
+    toast(`已移除 <b>${esc(b.title)}</b>`);
+    return;
+  }
+  if (editing) e.preventDefault();
+});
+
+let dragEl = null;
+all.addEventListener("dragstart", (e) => {
+  dragEl = e.target.closest(".tile");
+  if (!dragEl || !editing) { e.preventDefault(); return; }
+  dragEl.classList.add("is-drag");
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", dragEl.dataset.id);
+});
+all.addEventListener("dragend", () => {
+  if (dragEl) dragEl.classList.remove("is-drag");
+  dragEl = null;
+  all.querySelectorAll(".is-drop-target").forEach((el) => el.classList.remove("is-drop-target"));
+});
+all.addEventListener("dragover", (e) => {
+  if (!dragEl) return;
+  e.preventDefault();
+  const over = e.target.closest(".tile");
+  if (!over || over === dragEl) return;
+  all.querySelectorAll(".is-drop-target").forEach((el) => el.classList.remove("is-drop-target"));
+  over.classList.add("is-drop-target");
+  const r = over.getBoundingClientRect();
+  const after = e.clientX > r.left + r.width / 2;
+  over.parentNode.insertBefore(dragEl, after ? over.nextSibling : over);
+});
+all.addEventListener("drop", (e) => {
+  if (!dragEl) return;
+  e.preventDefault();
+  const ids = [...all.querySelectorAll(".tile")].map((el) => el.dataset.id);
+  items = ids.map((id) => items.find((b) => b.id === id)).filter(Boolean);
+  all.querySelectorAll(".is-drop-target").forEach((el) => el.classList.remove("is-drop-target"));
+  toast("顺序已保存");
+});
+
+/* 顶部输入：搜索 or 直接收藏 */
+$("#q").addEventListener("input", applyFilter);
+$("#q").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  const raw = e.target.value.trim();
+  if (!raw) return;
+  if (/^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(raw)) {
+    const url = /^https?:/.test(raw) ? raw : "https://" + raw;
+    const title = titleOf(hostOf(url));
+    const b = { id: "n" + Date.now(), title, url, group: "稍后读", tags: ["新收藏"], opens: 0, last: null };
+    items.unshift(b);
+    e.target.value = "";
+    render();
+    all.querySelector(".tile")?.classList.add("flash");
+    toast(`已收藏 <b>${esc(title)}</b>`);
+    return;
+  }
+  const first = all.querySelector(".tile:not([hidden]) b");
+  if (first) toast(`打开 <b>${esc(first.textContent)}</b>`);
+});
+
+$("#shuffle").addEventListener("click", () => {
+  const b = items[Math.floor(Math.random() * items.length)];
+  toast(`随便逛逛：<b>${esc(b.title)}</b> · ${hostOf(b.url)}`);
+});
+$("#new").addEventListener("click", () => {
+  $("#q").focus();
+  toast("粘贴网址后按 ↵ 就收藏了");
+});
+
+render();
+})();
+</script>
+</body>
+</html>

@@ -1,10 +1,46 @@
 // 管理权限的前端部分：顶栏锁图标、解锁提示、401 自动拦截。
 // 服务端才是最终防线；这里只负责把"需要解锁"变成一次可完成的交互。
-import { getJSON, postJSON, icon } from './common.js';
+import { getJSON, postJSON, icon, store, savedAdminToken, saveAdminToken } from './common.js';
+
+/** 上次确认过的解锁状态：只用来决定顶栏按钮先画成「管理」还是「解锁」，不是凭据 */
+const SEEN_KEY = 'lanplay:admin-seen';
 
 /** @type {{admin: boolean, pin: boolean}|null} */
 let cached = null;
 let prompting = false;
+
+/**
+ * 顶栏那个按钮：先在 HTML 里占好位置，这里只换图标和文字。
+ * 以前是拿到状态后 append 一个，可它比页面晚一步冒出来，右边一排按钮会跟着跳一下。
+ * @param {boolean} admin
+ */
+function paintAuthButton(admin) {
+  const btn = document.getElementById('authBtn');
+  if (!(btn instanceof HTMLButtonElement)) return;
+  const next = admin ? 'admin' : 'guest';
+  if (btn.dataset.state === next) return; // 状态没变就别重画，避免无谓的 DOM 替换
+  btn.dataset.state = next;
+  btn.title = admin ? '已解锁：管理 PIN / 锁定此设备' : '需要解锁管理权限';
+  btn.setAttribute('aria-label', admin ? '管理权限：已解锁' : '解锁管理权限');
+  btn.innerHTML = `${icon(admin ? 'unlock' : 'lock')}<span class="hide-xs">${admin ? '管理' : '解锁'}</span>`;
+}
+
+/**
+ * 这个值能不能直接当 Bearer 用？PIN 不行，只有真令牌值得记下来
+ * @param {string} value
+ */
+async function worksAsToken(value) {
+  try {
+    const res = await fetch('/api/auth/status', {
+      headers: { Authorization: `Bearer ${value}` },
+      cache: 'no-store',
+    });
+    const data = /** @type {any} */ (await res.json().catch(() => ({})));
+    return data?.admin === true;
+  } catch {
+    return false;
+  }
+}
 
 export async function authStatus(force = false) {
   if (cached && !force) return cached;
@@ -23,11 +59,15 @@ export async function unlock() {
   try {
     const status = await authStatus(true);
     if (status.admin) return true;
-    const hint = status.pin ? '输入管理 PIN' : '输入管理令牌（启动终端里那串）';
+    const hint = status.pin ? '输入管理 PIN' : '输入管理令牌（启动终端里那串，会记在这台设备上）';
     const value = window.prompt(hint);
     if (value == null || !value.trim()) return false;
+    const typed = value.trim();
     try {
-      await postJSON('/api/auth/login', { pin: value.trim() });
+      await postJSON('/api/auth/login', { pin: typed });
+      // 令牌记在 localStorage 里，每个请求都带上：
+      // 这样即使浏览器把 cookie 清掉（无痕、换端口、第三方拦截）也不用再填一次
+      if (await worksAsToken(typed)) saveAdminToken(typed);
       location.reload();
       return true;
     } catch (err) {
@@ -40,6 +80,9 @@ export async function unlock() {
 }
 
 async function lock() {
+  // 先忘掉记住的令牌与上次的解锁状态，否则 Bearer / 预画会把刚锁上的设备顶回去
+  saveAdminToken('');
+  store.set(SEEN_KEY, false);
   try {
     await postJSON('/api/auth/logout', {});
   } finally {
@@ -47,12 +90,8 @@ async function lock() {
   }
 }
 
-async function manage() {
-  const change = window.confirm('点「确定」修改管理 PIN；点「取消」立即锁定这台设备。');
-  if (!change) {
-    await lock();
-    return;
-  }
+/** 设置 / 关闭管理 PIN（只在菜单里显式点开，不会顺手把人锁在外面） */
+async function setPin() {
   const next = window.prompt('设置管理 PIN（4–32 位；留空表示关闭 PIN）', '');
   if (next == null) return;
   const pin = next.trim();
@@ -69,30 +108,99 @@ async function manage() {
   }
 }
 
+/**
+ * 已解锁时点按钮不是直接弹窗，而是开一个小菜单：改 PIN / 锁定两个动作分开。
+ * 以前是「确定=改 PIN，取消=锁定」，手滑取消一下就把自己锁在外面，只能再填令牌。
+ * @param {HTMLButtonElement} btn
+ */
+function attachAuthMenu(btn) {
+  const wrap = document.createElement('div');
+  wrap.className = 'auth-wrap';
+  btn.replaceWith(wrap);
+  wrap.append(btn);
+
+  const menu = document.createElement('div');
+  menu.className = 'menu menu--pop';
+  menu.id = 'authMenu';
+  menu.setAttribute('role', 'menu');
+  menu.hidden = true;
+  menu.innerHTML = `
+    <button class="menu-item" type="button" role="menuitem" data-act="pin">${icon('lock')}<span>修改管理 PIN</span></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item menu-item--danger" type="button" role="menuitem" data-act="lock">${icon('unlock')}<span>锁定这台设备</span></button>`;
+  wrap.append(menu);
+
+  const close = () => {
+    menu.hidden = true;
+    btn.setAttribute('aria-expanded', 'false');
+  };
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (btn.dataset.state !== 'admin') {
+      void unlock();
+      return;
+    }
+    menu.hidden = !menu.hidden;
+    btn.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true');
+  });
+  btn.setAttribute('aria-haspopup', 'menu');
+  btn.setAttribute('aria-controls', 'authMenu');
+
+  menu.addEventListener('click', (e) => {
+    const item = e.target instanceof Element ? e.target.closest('[data-act]') : null;
+    if (!(item instanceof HTMLElement)) return;
+    close();
+    if (item.dataset.act === 'pin') void setPin();
+    else void lock();
+  });
+  document.addEventListener('click', close);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') close();
+  });
+}
+
 export async function mountAuthButton() {
+  const btn = document.getElementById('authBtn');
+  const button = btn instanceof HTMLButtonElement ? btn : null;
+  // 只要这台设备曾经验过管理员，就按已解锁画：
+  // 凭据是令牌或「上次确实生效」，两者都只影响画法，服务端照样每次校验
+  const unlockedBefore = Boolean(savedAdminToken()) || store.get(SEEN_KEY, false) === true;
+  if (unlockedBefore) {
+    document.body.dataset.admin = '1';
+    document.body.classList.remove('is-guest');
+  }
+  if (button) {
+    paintAuthButton(unlockedBefore);
+    attachAuthMenu(button);
+  }
+
   const status = await authStatus(true);
   document.body.dataset.admin = status.admin ? '1' : '0';
   document.body.classList.toggle('is-guest', !status.admin);
-
-  const host = document.querySelector('.topbar-actions');
-  if (!(host instanceof HTMLElement)) return;
-
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'ghost-btn auth-btn';
-  btn.title = status.admin ? '已解锁：管理 PIN / 锁定此设备' : '需要解锁管理权限';
-  btn.innerHTML = `${icon(status.admin ? 'unlock' : 'lock')}<span class="hide-xs">${status.admin ? '管理' : '解锁'}</span>`;
-  btn.addEventListener('click', () => {
-    if (status.admin) void manage();
-    else void unlock();
-  });
-  host.append(btn);
+  paintAuthButton(status.admin);
+  store.set(SEEN_KEY, status.admin);
+  // 令牌被换掉（.data/auth.json 改过）就别留着反复试错
+  if (!status.admin && savedAdminToken()) saveAdminToken('');
 }
 
 window.addEventListener('auth:required', () => {
   void unlock();
 });
 
-if (document.querySelector('.topbar-actions')) {
-  void mountAuthButton();
-}
+// 访客状态下顶栏工具不隐藏（按钮数量固定），点一下就去解锁，而不是弹 401
+// 用捕获阶段：抢在页面自己的 click 处理（重扫 / 上传 / 档案）之前拦住
+document.addEventListener(
+  'click',
+  (e) => {
+    if (!document.body.classList.contains('is-guest')) return;
+    const hit = e.target instanceof Element ? e.target.closest('[data-admin-only]') : null;
+    if (!hit) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void unlock();
+  },
+  true,
+);
+
+// 没顶栏的页面（播放页）也要拿到登录态：改名 / 删除这些菜单项靠 body.is-guest 藏
+void mountAuthButton();

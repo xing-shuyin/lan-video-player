@@ -2,7 +2,7 @@
 /** @typedef {import('./types.js').VaultItem} VaultItem */
 /** @typedef {import('./types.js').WatchDir} WatchDir */
 
-import { icon, esc, fmtSize, getJSON, postJSON, store } from './common.js';
+import { icon, esc, fmtSize, getJSON, postJSON, store, apiFetch } from './common.js';
 import { mountBookmarksBar } from './bookmarks-bar.js';
 import { authStatus, unlock } from './auth.js';
 import { createUploader, enableDropZone } from './upload.js';
@@ -424,7 +424,7 @@ async function addWatch(target) {
 /** @param {string} target */
 async function removeWatch(target) {
   try {
-    const res = await fetch(`/api/vault/watch?path=${encodeURIComponent(target)}`, { method: 'DELETE' });
+    const res = await apiFetch(`/api/vault/watch?path=${encodeURIComponent(target)}`, { method: 'DELETE' });
     const data = await res.json();
     state.watch = data.watch ?? [];
     renderWatch();

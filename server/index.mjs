@@ -19,7 +19,8 @@ import { serveFile, sendStatus } from './stream.mjs';
 import { toVttText, shiftVtt, sliceVtt, sortVtt, extractEmbeddedVtt, languageLabel } from './subtitles.mjs';
 import { json, readJson, readBody, mimeFor } from './util.mjs';
 import { hasBinary } from './ffmpeg.mjs';
-import { Transcoder } from './transcode.mjs';
+import { Transcoder, normalizeParams } from './transcode.mjs';
+import { Renditions, keyFor } from './rendition.mjs';
 import { Clips, PendingError } from './clips.mjs';
 import { ClipEncoder } from './clipencode.mjs';
 import { serveVirtual } from './virtualfile.mjs';
@@ -79,7 +80,15 @@ const thumbs = new Thumbnails(config.cacheDir, {
 });
 thumbs.enabled = haveFfmpeg;
 
-const transcoder = new Transcoder(config.cacheDir);
+// 转码结果缓存：转过一次的片，下次直接播这个 MP4
+const renditions = new Renditions({ cacheDir: config.cacheDir, maxBytes: config.renditionGB * 1024 ** 3 });
+const cachedCount = await renditions.init();
+if (cachedCount) {
+  const { bytes } = renditions.stats();
+  console.log(`[rendition] 已缓存 ${cachedCount} 个转码成果（${(bytes / 1024 ** 3).toFixed(1)} GB / 上限 ${config.renditionGB ? `${config.renditionGB} GB` : '不限'}）`);
+}
+
+const transcoder = new Transcoder(config.cacheDir, { renditions });
 if (haveFfmpeg) {
   await transcoder.init();
   console.log(`[transcode] ${transcoder.note}`);
@@ -269,6 +278,19 @@ async function handle(req, res) {
     transcoder.stop(pathname.slice('/api/transcode/'.length));
     return json(res, 200, { ok: true });
   }
+  // 转码结果缓存：整片转一次、存成 MP4、之后直接播（见 rendition.mjs）
+  if (pathname === '/api/rendition' && method === 'POST') return apiRenditionQueue(req, res);
+  if (pathname === '/api/rendition' && method === 'GET') return apiRenditionStatus(res, url);
+  if (pathname === '/api/rendition/job' && method === 'DELETE') {
+    const ok = renditions.cancel();
+    return json(res, 200, { ok, job: renditions.job });
+  }
+  if (pathname === '/api/rendition/replace' && method === 'POST') return apiRenditionReplace(req, res);
+  if (pathname.startsWith('/api/rendition/') && method === 'DELETE') {
+    const key = pathname.slice('/api/rendition/'.length);
+    return json(res, 200, { ok: await renditions.remove(key) });
+  }
+  if (pathname.startsWith('/rendition/')) return serveRendition(req, res, url, pathname.slice('/rendition/'.length));
   if (pathname.startsWith('/hls/')) return serveHls(req, res, pathname.slice(5));
   if (pathname.startsWith('/api/vault/media/')) {
     return serveVaultFile(req, res, pathname.slice('/api/vault/media/'.length), false);
@@ -588,6 +610,8 @@ function apiItem(req, res, url, id) {
     prev: prev ? publicItem(prev, true, profile) : null,
     next: next ? publicItem(next, true) : null,
     transcode: transcoder.capabilities(),
+    // 已经缓存好的「转一次」成果（画质菜单靠它显示已缓存 / 替换原片）
+    renditions: renditions.listFor(item.id),
   });
 }
 
@@ -1340,7 +1364,9 @@ async function apiTranscode(req, res) {
       audio: Number.isInteger(body?.audio) ? body.audio : undefined,
     });
     console.log(
-      `[transcode] ${session.sid} ${item.title} 起点=${session.start}s 方式=${session.mode} 音轨=${session.audio} 编码器=${session.encoder}`,
+      session.cached
+        ? `[transcode] ${item.title} 命中转码缓存（${session.quality} / ${session.mode}）`
+        : `[transcode] ${session.sid} ${item.title} 起点=${session.start}s 方式=${session.mode} 音轨=${session.audio} 编码器=${session.encoder}`,
     );
     json(res, 200, { ok: true, ...session, duration: item.duration });
   } catch (err) {
@@ -1393,6 +1419,127 @@ async function waitForFile(file, timeout) {
       if (Date.now() > deadline) return false;
       await new Promise((r) => setTimeout(r, 120));
     }
+  }
+}
+
+// ── 转码结果缓存 ──────────────────────────────────
+
+/**
+ * POST /api/rendition { id, quality?, mode?, audio? }
+ * 后台把整片转成一个 MP4 存起来；进度用 GET 查
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+async function apiRenditionQueue(req, res) {
+  const body = await readJson(req, 8 * 1024);
+  const item = library.get(typeof body?.id === 'string' ? body.id : '');
+  if (!item) return json(res, 404, { ok: false, error: '视频不存在' });
+  if (item.source === 'vault' && !auth.verify(req)) return json(res, 404, { ok: false, error: '视频不存在' });
+  if (!transcoder.available) return json(res, 503, { ok: false, error: transcoder.note });
+
+  try {
+    const job = transcoder.encodeRendition(item, {
+      quality: typeof body?.quality === 'string' ? body.quality : 'auto',
+      mode: typeof body?.mode === 'string' ? body.mode : undefined,
+      audio: Number.isInteger(body?.audio) ? body.audio : 0,
+    });
+    console.log(`[rendition] 开始缓存 ${item.title}（${job.key}${job.skipped ? ' 已存在' : ''}）`);
+    return json(res, 202, { ...job, ok: true });
+  } catch (err) {
+    return json(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/**
+ * GET /api/rendition[?id=xxx]：当前任务 + 某部片已缓存的版本
+ * @param {http.ServerResponse} res
+ * @param {URL} url
+ */
+function apiRenditionStatus(res, url) {
+  const id = url.searchParams.get('id') ?? '';
+  json(res, 200, {
+    ok: true,
+    job: renditions.job,
+    items: id ? renditions.listFor(id) : [],
+    stats: renditions.stats(),
+  });
+}
+
+/**
+ * 提供缓存好的 MP4（Range / 拖动都走通用文件服务）
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ * @param {URL} url
+ * @param {string} rest 形如 "<key>/video.mp4"
+ */
+async function serveRendition(req, res, url, rest) {
+  const slash = rest.indexOf('/');
+  const key = slash > 0 ? rest.slice(0, slash) : '';
+  const name = slash > 0 ? rest.slice(slash + 1) : '';
+  const meta = renditions.get(key);
+  if (!meta) return sendStatus(res, 404, '缓存不存在');
+  // 保险箱的成片也是私密内容，和 /media 一样要管理权限
+  if (meta.vault && !auth.verify(req, url)) return sendStatus(res, 403, '保险箱内容需要管理权限');
+  const file = renditions.fileFor(key, name);
+  if (!file) return sendStatus(res, 403, '非法文件名');
+
+  renditions.touch(key);
+  await serveFile(req, res, file, 'video/mp4', {
+    // 键里带着源文件的 size + mtime，文件一变网址就变，所以可以长期缓存
+    cacheControl: 'public, max-age=31536000, immutable',
+    conditional: false,
+  });
+}
+
+/**
+ * POST /api/rendition/replace { id }
+ * 用「原画 + 默认音轨」的缓存直接换掉原片：原文件进 .trash，可撤回。
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+async function apiRenditionReplace(req, res) {
+  const body = await readJson(req, 8 * 1024);
+  const item = library.get(typeof body?.id === 'string' ? body.id : '');
+  if (!item) return json(res, 404, { ok: false, error: '视频不存在' });
+  if (item.source === 'vault') return json(res, 400, { ok: false, error: '保险箱里的文件不建议替换，可以先还原到媒体库再处理' });
+
+  // 只允许用「原画 + 默认音轨」替换：换分辨率、换音轨这种参数不能变成永久改动
+  const params = normalizeParams(item, { quality: 'auto', audio: 0 });
+  const key = keyFor(item, params);
+  const meta = renditions.get(key);
+  if (!meta) {
+    return json(res, 409, { ok: false, error: '还没有这部片的原画缓存，先在画质菜单里缓存整片' });
+  }
+
+  const dir = path.dirname(item.absPath);
+  const base = item.name.replace(/\.[^.]+$/, '');
+  const staging = path.join(dir, `.rendition-${Date.now()}.mp4`);
+
+  try {
+    // 先把缓存搬到媒体目录（.cache 可能不在同一个盘上），确认落地了再动原片
+    const stored = renditions.fileFor(key, 'video.mp4');
+    if (!stored) throw new Error('缓存文件不见了');
+    await fsp.copyFile(stored, staging);
+    await moveToTrash(item.absPath, item.name);
+
+    const target = await uniquePath(dir, base, '.mp4');
+    await fsp.rename(staging, target);
+    await renditions.remove(key);
+
+    const newId = idForPath(target);
+    if (newId !== item.id) {
+      migrateProgress(item.id, newId);
+      await thumbs.rename(item.id, newId);
+      await clips.remapItem(item.id, newId);
+      await localsubs.rename(item.id, newId);
+    }
+    await library.startScan();
+
+    console.log(`[rendition] ${item.name} → ${path.basename(target)}（原文件已进回收站）`);
+    return json(res, 200, { ok: true, id: newId, name: path.basename(target), trashed: true });
+  } catch (err) {
+    await fsp.rm(staging, { force: true }).catch(() => {});
+    return json(res, 500, { ok: false, error: errorText(err) });
   }
 }
 
@@ -1940,6 +2087,7 @@ for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM'])) {
     server.close();
     httpsServer?.close();
     transcoder.shutdown();
+    renditions.cancel();
     encoder.shutdown();
     vault.shutdown();
     library.shutdown();

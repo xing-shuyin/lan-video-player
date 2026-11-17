@@ -234,6 +234,67 @@ async function main() {
     const exchange = await fetch(`${base}/?token=${token}`, { redirect: 'manual' });
     check('?token= 换取 cookie 并重定向', exchange.status === 302 && (exchange.headers.get('set-cookie') ?? '').includes('lanplay_admin='));
 
+    // ── 转码结果缓存 ────────────────────────────────
+    if (ffmpegOk) {
+      const guestCache = await fetch(`${base}/api/rendition`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: a.id }),
+      });
+      check('访客不能排缓存任务（要花 CPU）', guestCache.status === 401, `实际 ${guestCache.status}`);
+
+      const session1 = await fetch(`${base}/api/transcode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: a.id, start: 0 }),
+      }).then((r) => r.json());
+      check('实时转码会话能启动', typeof session1.sid === 'string' && session1.sid.length > 0, JSON.stringify(session1));
+
+      // 6 秒的片子很快就转完：转完那一刻应该被重封装置成缓存
+      let cached = [];
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 250));
+        const status = await json(base, `/api/rendition?id=${a.id}`);
+        cached = status.data?.items ?? [];
+        if (cached.length) break;
+      }
+      check('转完整片后自动存成缓存', cached.length > 0, JSON.stringify(cached));
+      if (!cached.length) throw new Error('没有生成转码缓存，后续断言无法继续');
+
+      const again = await fetch(`${base}/api/transcode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: a.id, start: 3 }),
+      }).then((r) => r.json());
+      check('第二次播放直接命中缓存（不再起 ffmpeg）', again.cached === true && typeof again.file === 'string', JSON.stringify(again));
+
+      const cachedFile = await fetch(`${base}${again.file}`, { headers: { Range: 'bytes=0-99' } });
+      const cachedHead = Buffer.from(await cachedFile.arrayBuffer());
+      check(
+        '缓存文件支持 Range（能拖动、原生解码）',
+        cachedFile.status === 206 && cachedFile.headers.get('content-type') === 'video/mp4',
+        `实际 ${cachedFile.status}`,
+      );
+      check('缓存文件开头是 ftyp（普通 MP4）', cachedHead.toString('latin1', 4, 8) === 'ftyp', cachedHead.toString('latin1', 0, 12));
+
+      const replaced = await fetch(`${base}/api/rendition/replace`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie },
+        body: JSON.stringify({ id: a.id }),
+      }).then((r) => r.json());
+      check('用缓存替换原片', replaced.ok === true, JSON.stringify(replaced));
+
+      const trashDir = path.join(ROOT, '.trash');
+      const trash = await fsp.readdir(trashDir).catch(() => []);
+      const trashed = trash.filter((name) => name.endsWith('Smoke.A.2020.mp4'));
+      check('原文件进了回收站（可反悔）', trashed.length > 0, JSON.stringify(trash.slice(-3)));
+      // 服务的回收站固定在项目目录，测试完把它扫干净，别给真实库留垃圾
+      for (const name of trashed) await fsp.rm(path.join(trashDir, name), { force: true }).catch(() => {});
+
+      const afterReplace = await json(base, `/api/item/${replaced.id}`);
+      check('替换后条目还在（新 id 指向 mp4）', afterReplace.status === 200 && afterReplace.data?.item?.name === 'Smoke.A.2020.mp4', JSON.stringify(afterReplace.data?.item?.name));
+    }
+
     // 去抖写入的进度必须能被导出接口看到（导出前主动 flush）
     await fetch(`${base}/api/progress`, {
       method: 'POST',

@@ -8,6 +8,8 @@ const ICONS = /** @type {Record<string, string>} */ ({
   search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-.6 4"/><path d="M20 4.5V11h-6.2"/>',
   film: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M8 4v16M16 4v16M3 9h5M3 15h5M16 9h5M16 15h5"/>',
+  home: '<path d="M4 10.5L12 4l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/>',
+  globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.6 5.4 3.6 8.5s-1.2 6.1-3.6 8.5c-2.4-2.4-3.6-5.4-3.6-8.5S9.6 5.9 12 3.5z"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.6V12l3 2"/>',
   'arrow-left': '<path d="M15 5l-7 7 7 7"/>',
   'chevron-left': '<path d="M14.5 6l-6 6 6 6"/>',
@@ -144,6 +146,22 @@ export function resolutionLabel(width, height) {
 }
 
 /**
+ * 发请求，顺手带上「记住的管理令牌」。
+ * 服务端本来就把 Bearer 与 HttpOnly cookie 当成等价的两种凭证，所以
+ * 浏览器把 cookie 清掉（无痕、第三方拦截、换端口）也不会掉登录。
+ * @param {string} url
+ * @param {RequestInit} [init]
+ * @returns {Promise<Response>}
+ */
+export async function apiFetch(url, init = {}) {
+  const token = savedAdminToken();
+  if (!token) return fetch(url, init);
+  const headers = new Headers(init.headers ?? {});
+  headers.set('Authorization', `Bearer ${token}`);
+  return fetch(url, { ...init, headers });
+}
+
+/**
  * 拉取 JSON。网络层错误（服务重启、Wi-Fi 抖动导致连接被重置）会重试一次，
  * 4xx/5xx 之类的业务错误则立即抛出。
  * @param {string} url
@@ -154,7 +172,7 @@ export async function getJSON(url) {
   let lastError;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      const res = await apiFetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' });
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
       return await res.json();
     } catch (err) {
@@ -187,7 +205,7 @@ export async function postJSON(url, body) {
  * @returns {Promise<any>}
  */
 export async function requestJSON(url, init = {}) {
-  const res = await fetch(url, init);
+  const res = await apiFetch(url, init);
   if (res.status === 401) window.dispatchEvent(new CustomEvent('auth:required'));
   /** @type {any} */
   let data = null;
@@ -284,3 +302,17 @@ export const store = {
     }
   },
 };
+
+/** 记住的管理令牌：cookie 靠不住时的第二条腿（点「锁定」会清掉） */
+export const ADMIN_TOKEN_KEY = 'lanplay:admin-token';
+
+/** @returns {string} 空字符串表示没记住 */
+export function savedAdminToken() {
+  const value = store.get(ADMIN_TOKEN_KEY, null);
+  return typeof value === 'string' ? value : '';
+}
+
+/** @param {string} value 空字符串 = 忘掉这台设备 */
+export function saveAdminToken(value) {
+  store.set(ADMIN_TOKEN_KEY, value || null);
+}

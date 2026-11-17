@@ -120,9 +120,25 @@ export {};
  */
 
 /**
+ * @typedef {object} Rendition
+ * @property {string} key
+ * @property {string} itemId
+ * @property {string} quality
+ * @property {'remux'|'audio'|'video'} mode
+ * @property {number} audio
+ * @property {number} bytes
+ * @property {number} duration
+ * @property {number} width
+ * @property {number} height
+ * @property {number} createdAt
+ * @property {number} usedAt
+ */
+
+/**
  * @typedef {object} ItemResponse
  * @property {Item} item
  * @property {Item|null} prev
  * @property {Item|null} next
  * @property {TranscodeCaps|null} transcode
+ * @property {Rendition[]} [renditions] 已经完整转码过的版本
  */

@@ -1,8 +1,9 @@
 // 播放页：自定义控制条、进度记忆、外挂字幕、拖动预览、结束页
 /** @typedef {import('./types.js').Item} Item */
 /** @typedef {import('./types.js').ItemResponse} ItemResponse */
+/** @typedef {import('./types.js').Rendition} Rendition */
 
-import { icon, esc, fmtTime, fmtSize, epLabel, resolutionLabel, getJSON, postJSON, requestJSON, store, profileId } from './common.js';
+import { icon, esc, fmtTime, fmtSize, epLabel, resolutionLabel, getJSON, postJSON, requestJSON, store, profileId, apiFetch } from './common.js';
 import { createToast, createHud, copyText } from './ui.js';
 import { mediaUrl, posterUrl, previewUrl, subUrl } from './media.js';
 import { createClipPanel } from './clip.js';
@@ -106,10 +107,12 @@ const state = {
   /** @type {{key: string|null, offset: number, size: 'sm'|'md'|'lg'}|null} */
   subPrefs: null,
   /** @type {'sm'|'md'|'lg'} */ subSize: /** @type {any} */ (store.get('subSize', 'md')),
-  /** @type {{at: number, side: string}|null} */
-  lastTap: null,
-  /** @type {number|undefined} */
+  /** @type {number|undefined} 单击的延迟定时器（等一等看是不是双击） */
   tapTimer: undefined,
+  /** @type {number} 上一次单击的时间，用来认双击 */
+  lastTapAt: 0,
+  /** @type {boolean} 手指落下那一刻控制层是不是收起的（要在 poke 之前记下来） */
+  idleAtDown: false,
   /** @type {boolean} */
   suppressClick: false,
   /** @type {string} */
@@ -139,12 +142,20 @@ const state = {
   // ── 转码相关 ──
   /** @type {{available: boolean, encoder: string|null, hardware: boolean, qualities: Array<{value: string, label: string}>}|null} */
   caps: null,
-  /** @type {'native'|'hls'} */
+  /** @type {'native'|'hls'|'cache'} */
   mode: 'native',
   /** @type {any} */
   hls: null,
-  /** @type {{sid: string, playlist: string, start: number, mode: string, quality: string, encoder: string, hardware: boolean}|null} */
+  /** @type {{sid: string, playlist?: string, start: number, mode: string, quality: string, encoder: string, hardware: boolean, cached?: boolean, file?: string}|null} */
   session: null,
+  /** @type {Rendition[]} */
+  renditions: [],
+  /** @type {{key: string, itemId: string, title: string, duration: number, progress: number, done: boolean, error: string|null}|null} */
+  cacheJob: null,
+  /** @type {number|undefined} */
+  cachePoll: undefined,
+  /** @type {number|null} 换源瞬间钉住的旧位置：pause 事件是异步的，不钉住就会拿新时间轴写旧进度 */
+  switchPos: null,
   /** HLS 时间轴原点：转码后的 video.currentTime=0 对应源文件的第几秒 */
   baseTime: 0,
   quality: 'auto',
@@ -201,6 +212,7 @@ async function boot() {
   state.prev = data.prev;
   state.next = data.next;
   state.caps = data.transcode ?? null;
+  state.renditions = data.renditions ?? [];
 
   applyMeta();
   applyStoredSettings();
@@ -253,6 +265,7 @@ function renderMeta() {
   const bits = [];
   if (item.source === 'clip') bits.push('剪辑');
   if (state.mode === 'hls') bits.push(`转码 ${qualityLabel(state.quality)}`);
+  if (state.mode === 'cache') bits.push(`缓存直读 ${qualityLabel(state.quality)}`);
   if (item.year) bits.push(String(item.year));
   const res = resolutionLabel(item.width ?? 0, item.height ?? 0);
   if (res) bits.push(res);
@@ -330,6 +343,7 @@ function persistSubPrefs() {
 function startPlayback() {
   const item = state.item;
   if (!item) return;
+  state.switchPos = uiPosition();
   state.mode = 'native';
   state.baseTime = 0;
   video.src = `/media/${item.id}`;
@@ -346,6 +360,7 @@ function resumeTarget() {
 }
 
 function onMetadata() {
+  state.switchPos = null;
   hideLoading();
   updateProgressUI();
 
@@ -550,13 +565,16 @@ async function startTranscode(opts = {}) {
     return;
   }
 
+  // 切源之前先把「现在播到哪」钉住：后面 state.mode/baseTime 一变，算出来的位置就不一样了
+  const fromPosition = uiPosition();
   const previous = state.session;
   state.session = res;
-  state.mode = 'hls';
-  state.baseTime = res.start ?? start;
+  state.mode = res.cached ? 'cache' : 'hls';
+  // 缓存是整片文件，时间轴就是原片时间轴（baseTime 0）；实时会话从 0 开始编码
+  state.baseTime = res.cached ? 0 : (res.start ?? start);
   state.quality = res.quality ?? quality;
   state.audio = Number.isInteger(res.audio) ? res.audio : audio;
-  state.pendingLanding = opts.seekTo ?? res.start ?? start;
+  state.pendingLanding = opts.seekTo ?? (res.cached ? start : res.start ?? start);
   state.autoPlay = play;
 
   destroyHls();
@@ -564,7 +582,26 @@ async function startTranscode(opts = {}) {
 
   renderMeta();
   renderQualityMenu();
+
+  // 命中缓存：直接把这个 MP4 交给 <video>，不加载 hls.js、不起 ffmpeg
+  if (res.cached) {
+    attachFile(res.file, fromPosition);
+    return;
+  }
   await attachHls(res.playlist);
+}
+
+/**
+ * 把一个普通 MP4（原片或转码缓存）接到播放器上
+ * @param {string} url
+ * @param {number} [from] 切源前的位置（默认取当前展示位置）
+ */
+function attachFile(url, from) {
+  state.switchPos = Number.isFinite(from) ? /** @type {number} */ (from) : uiPosition();
+  video.pause();
+  video.src = url;
+  video.load();
+  video.addEventListener('loadedmetadata', onMetadata, { once: true });
 }
 
 /** @param {string} playlist */
@@ -606,6 +643,7 @@ async function attachHls(playlist) {
 
 /** 首次可播（或切源后）的时候定位并开播 */
 function onHlsReady() {
+  state.switchPos = null;
   const target = state.pendingLanding;
   const play = state.autoPlay;
   state.pendingLanding = null;
@@ -679,6 +717,8 @@ function switchToNative() {
     void stopSession(state.session.sid);
     state.session = null;
   }
+  // 先把位置钉住：baseTime 归零后 uiPosition() 就算不出原来的时间轴了
+  state.switchPos = pos;
   state.mode = 'native';
   state.baseTime = 0;
   state.pendingLanding = pos;
@@ -701,7 +741,8 @@ function destroyHls() {
 
 /** @param {string} sid */
 function stopSession(sid) {
-  return fetch(`/api/transcode/${sid}`, { method: 'DELETE', keepalive: true }).catch(() => {});
+  if (!sid) return Promise.resolve();
+  return apiFetch(`/api/transcode/${sid}`, { method: 'DELETE', keepalive: true }).catch(() => {});
 }
 
 /**
@@ -752,13 +793,15 @@ function renderQualityMenu() {
     return;
   }
   qualityBtn.hidden = false;
-  qualityBtn.classList.toggle('is-active', state.mode === 'hls' || state.audio > 0);
+  qualityBtn.classList.toggle('is-active', state.mode !== 'native' || state.audio > 0);
   const audioNow = currentAudioLabel();
   qualityBtn.title = state.mode === 'hls'
     ? `转码播放中（${qualityLabel(state.quality)}${audioNow ? ` · ${audioNow}` : ''} · ${caps.encoder ?? ''}）`
-    : audioNow
-      ? `音轨：${audioNow}`
-      : '画质 / 转码播放';
+    : state.mode === 'cache'
+      ? `播放转码缓存（${qualityLabel(state.quality)}${audioNow ? ` · ${audioNow}` : ''}）`
+      : audioNow
+        ? `音轨：${audioNow}`
+        : '画质 / 转码播放';
 
   const audios = state.item?.audios ?? [];
   const audioSection = audios.length > 1
@@ -773,6 +816,10 @@ function renderQualityMenu() {
         .join('')}`
     : '';
 
+  // 已经完整转过的版本：画质后面加个「已缓存」，一眼能看出哪些档位能秒开
+  const cachedQuality = new Set(state.renditions.filter((r) => r.audio === 0).map((r) => r.quality));
+  const cacheSection = cachePanelHTML();
+
   qualityMenu.innerHTML = `
     <div class="menu-label">播放方式</div>
     <button class="menu-item" type="button" data-mode="native" role="menuitemradio" aria-checked="${state.mode === 'native'}">
@@ -780,12 +827,13 @@ function renderQualityMenu() {
     </button>
     ${caps.qualities
       .map(
-        (q) => `<button class="menu-item" type="button" data-quality="${q.value}" role="menuitemradio" aria-checked="${state.mode === 'hls' && state.quality === q.value}">
-          ${icon('check', 'check')}<span>转码 · ${esc(q.label)}</span>
+        (q) => `<button class="menu-item" type="button" data-quality="${q.value}" role="menuitemradio" aria-checked="${state.mode !== 'native' && state.quality === q.value}">
+          ${icon('check', 'check')}<span>转码 · ${esc(q.label)}${cachedQuality.has(q.value) ? '<em class="menu-tag">已缓存</em>' : ''}</span>
         </button>`,
       )
       .join('')}
     ${audioSection}
+    ${cacheSection}
     <div class="menu-sep"></div>
     <div class="menu-row"><span class="lbl">编码器</span><span class="tnum">${esc(caps.encoder ?? '—')}${caps.hardware ? ' 硬件' : ' 软件'}</span></div>`;
 
@@ -807,7 +855,7 @@ function renderQualityMenu() {
     btn.addEventListener('click', () => {
       closeMenus();
       const audio = Number(btn.getAttribute('data-audio'));
-      if (audio === state.audio && state.mode === 'hls') return;
+      if (audio === state.audio && state.mode !== 'native') return;
       if (audio === 0 && state.mode === 'native') return;
       // 直连播放无法切轨：选非默认音轨时必定走转码
       const pos = uiPosition();
@@ -822,6 +870,130 @@ function renderQualityMenu() {
       });
     });
   });
+  qualityMenu.querySelector('[data-cache]')?.addEventListener('click', () => {
+    void startCacheJob();
+  });
+  qualityMenu.querySelector('[data-replace]')?.addEventListener('click', () => {
+    closeMenus();
+    void replaceWithCache();
+  });
+}
+
+/** 画质菜单里的「离线缓存」区：缓存整片 + 已缓存体积 + 替换原片 */
+function cachePanelHTML() {
+  const item = state.item;
+  // 剪辑是服务端现拼的虚拟文件，没有可缓存的源文件
+  if (!item || item.source === 'clip' || !state.caps?.available) return '';
+
+  const job = state.cacheJob && state.cacheJob.itemId === item.id ? state.cacheJob : null;
+  const ready = state.renditions;
+  const total = ready.reduce((sum, r) => sum + r.bytes, 0);
+
+  let status = '未缓存';
+  if (job && !job.done) status = `转码中 ${Math.round(job.progress * 100)}%`;
+  else if (job?.error) status = `失败：${job.error.slice(0, 40)}`;
+  else if (ready.length) status = `${ready.length} 个版本 · ${fmtSize(total)}`;
+
+  // 只有「原画 + 默认音轨」那份能替换原片：换分辨率/换音轨不能变成永久改动
+  const canonical = ready.some((r) => r.quality === 'auto' && r.audio === 0);
+  const canReplace = canonical && item.source === 'library';
+
+  return `
+    <div class="menu-sep"></div>
+    <div class="menu-label">离线缓存</div>
+    <button class="menu-item" type="button" data-cache="1" data-admin-only ${job && !job.done ? 'disabled' : ''}>
+      ${icon('download')}<span>缓存整片（转一次，以后秒开）</span>
+    </button>
+    ${canReplace ? `<button class="menu-item menu-item--danger" type="button" data-replace="1" data-admin-only>
+      ${icon('trash')}<span>用缓存替换原片（原件进回收站）</span>
+    </button>` : ''}
+    <div class="menu-row"><span class="lbl">缓存</span><span class="tnum" data-cache-state>${esc(status)}</span></div>`;
+}
+
+/** 点了「缓存整片」：排一个后台任务，然后轮询进度 */
+async function startCacheJob() {
+  const item = state.item;
+  if (!item) return;
+  try {
+    const res = await postJSON('/api/rendition', { id: item.id, quality: state.quality, audio: state.audio });
+    if (res.skipped) {
+      toast('这部片已经缓存过了');
+      await refreshRenditions();
+      return;
+    }
+    toast('已在后台开始缓存整片');
+    pollCacheJob();
+  } catch (err) {
+    toast(`缓存失败：${err instanceof Error ? err.message : err}`);
+  }
+}
+
+/** 轮询缓存任务：任务结束就刷新菜单并提示 */
+function pollCacheJob() {
+  if (state.cachePoll) return;
+  const item = state.item;
+  if (!item) return;
+  state.cachePoll = window.setInterval(() => {
+    void (async () => {
+      try {
+        const data = await getJSON(`/api/rendition?id=${encodeURIComponent(item.id)}`);
+        state.cacheJob = data.job;
+        state.renditions = data.items ?? [];
+        const row = qualityMenu.querySelector('[data-cache-state]');
+        if (row && data.job && data.job.itemId === item.id) {
+          row.textContent = data.job.done
+            ? data.job.error ? '失败' : '已完成'
+            : `转码中 ${Math.round(data.job.progress * 100)}%`;
+        }
+        if (!data.job || data.job.done) {
+          window.clearInterval(state.cachePoll);
+          state.cachePoll = undefined;
+          if (data.job && !data.job.error) toast('整片缓存好了，下次打开直接播');
+          else if (data.job?.error) toast(`缓存失败：${data.job.error.slice(0, 60)}`);
+          renderQualityMenu();
+        }
+      } catch {
+        /* 网络抖动就等下一轮 */
+      }
+    })();
+  }, 1500);
+}
+
+/** 重新拉一次这部片的缓存列表（打开画质菜单时调） */
+async function refreshRenditions() {
+  const item = state.item;
+  if (!item) return;
+  try {
+    const data = await getJSON(`/api/rendition?id=${encodeURIComponent(item.id)}`);
+    state.renditions = data.items ?? [];
+    state.cacheJob = data.job;
+    renderQualityMenu();
+    // 之前排的任务还在跑：菜单一打开就接着显示进度
+    if (data.job && !data.job.done && data.job.itemId === item.id) pollCacheJob();
+  } catch {
+    /* 拿不到就保持原样 */
+  }
+}
+
+/** 用缓存 MP4 换掉原片（原件进回收站），成功后跳到新地址 */
+async function replaceWithCache() {
+  const item = state.item;
+  if (!item) return;
+  const answer = await askSheet({
+    title: '用缓存替换原片？',
+    note: `会把转码好的 MP4 换成「${item.title}」的正片，原文件移进 .trash 目录（可手动找回）。只保留默认视频轨和默认音轨，内嵌字幕会丢掉（外挂字幕不受影响）。`,
+    value: null,
+    okText: '替换',
+    danger: true,
+  });
+  if (answer === null) return;
+  try {
+    const res = await postJSON('/api/rendition/replace', { id: item.id });
+    toast('已替换，正在重新扫描…');
+    location.href = `/watch/${res.id}`;
+  } catch (err) {
+    toast(`替换失败：${err instanceof Error ? err.message : err}`);
+  }
 }
 
 /** 当前音轨的显示名（只有多轨时才需要展示） */
@@ -842,23 +1014,12 @@ function bindGlobalEvents() {
       state.suppressClick = false;
       return;
     }
-    // 触摸端双击要快进，单击延迟 240ms 再切换播放，避免第一下先暂停
-    if (state.lastPointerType === 'touch') {
-      if (state.tapTimer) {
-        window.clearTimeout(state.tapTimer);
-        state.tapTimer = undefined;
-        return;
-      }
-      state.tapTimer = window.setTimeout(() => {
-        state.tapTimer = undefined;
-        togglePlay();
-      }, 240);
-      return;
-    }
+    // 触屏的单击/双击都交给手势层（单击显示控制层、双击暂停）
+    if (state.lastPointerType === 'touch') return;
     togglePlay();
   });
   video.addEventListener('dblclick', () => {
-    // 移动端双击由手势层接管（快进），不要顺带全屏
+    // 移动端双击由手势层接管（暂停/播放），不要顺带全屏
     if (state.lastPointerType === 'touch') return;
     toggleFullscreen();
   });
@@ -967,6 +1128,8 @@ function bindGlobalEvents() {
   qualityBtn.addEventListener('click', (ev) => {
     ev.stopPropagation();
     toggleMenu(qualityMenu);
+    // 缓存列表可能已经被别的设备/上一次播放改过，打开时重新拉一次
+    if (!qualityMenu.hidden) void refreshRenditions();
   });
   speedBtn.addEventListener('click', (ev) => {
     ev.stopPropagation();
@@ -1240,7 +1403,7 @@ async function uploadSubtitle(file) {
   const item = state.item;
   if (!item) return;
   try {
-    const res = await fetch(`/api/subs/${encodeURIComponent(item.id)}/local?name=${encodeURIComponent(file.name)}`, {
+    const res = await apiFetch(`/api/subs/${encodeURIComponent(item.id)}/local?name=${encodeURIComponent(file.name)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/octet-stream' },
       body: file,
@@ -1267,13 +1430,22 @@ function suppressNextClick() {
   }, 400);
 }
 
-/** 手机端：双击左右快退/快进、纵向滑动调音量/亮度、长按 2× */
+/** 手机端：单击显示控制层、双击暂停/播放、纵向滑动调音量/亮度、长按 2× */
 function bindGestures() {
-  /** @type {null | {id: number, x: number, y: number, t: number, mode: 'none'|'volume'|'brightness'|'seek', startVolume: number, startBrightness: number, startPos: number, moved: boolean}} */
+  /** @type {null | {id: number, x: number, y: number, t: number, mode: 'none'|'volume'|'brightness'|'seek', startVolume: number, startBrightness: number, startPos: number, moved: boolean, wasIdle: boolean}} */
   let g = null;
   /** @type {number|undefined} */
   let longPress;
   let rateBeforeLongPress = 1;
+
+  // 捕获阶段先记一笔：poke 也监听 pointerdown/touchstart，晚一步就读不到「本来是不是收起的」了
+  stage.addEventListener(
+    'pointerdown',
+    () => {
+      state.idleAtDown = stage.classList.contains('is-idle');
+    },
+    { capture: true, passive: true },
+  );
 
   stage.addEventListener(
     'pointerdown',
@@ -1296,6 +1468,8 @@ function bindGestures() {
         startBrightness: state.brightness,
         startPos: uiPosition(),
         moved: false,
+        // 手指落下时控制层是不是收起的：决定单击是「展开」还是「收起」
+        wasIdle: state.idleAtDown,
       };
       state.longPress = false;
       longPress = window.setTimeout(() => {
@@ -1368,35 +1542,50 @@ function bindGestures() {
       window.clearTimeout(longPress);
       longPress = undefined;
     }
+    // 系统把手指抢走了（来电、下拉通知栏）：当成手势作废，不要误判成单击/双击
+    if (ev.type === 'pointercancel') {
+      if (state.longPress) {
+        video.playbackRate = rateBeforeLongPress;
+        state.longPress = false;
+        hud.hide();
+      }
+      g = null;
+      return;
+    }
     const mode = g.mode;
     const moved = g.moved;
     const pending = state.pendingSeek;
     const wasLong = state.longPress;
 
     if (!moved && !wasLong) {
+      // 手机端：单击 = 桌面把鼠标移到画面上（展开控制层），双击 = 暂停/播放。
+      // 先把控制层亮出来，再等 300ms 确认没有第二下才收起：这样单击无延迟，双击也不会闪一下。
       const now = performance.now();
-      const side =
-        ev.clientX < window.innerWidth * 0.35 ? 'left' : ev.clientX > window.innerWidth * 0.65 ? 'right' : 'center';
-      const last = state.lastTap;
-      if (last && now - last.at < 320 && last.side === side && side !== 'center') {
-        state.lastTap = null;
+      const lastAt = state.lastTapAt;
+      state.lastTapAt = now;
+
+      if (now - lastAt < 300) {
+        state.lastTapAt = 0;
         if (state.tapTimer) {
           window.clearTimeout(state.tapTimer);
           state.tapTimer = undefined;
         }
         suppressNextClick();
-        const delta = side === 'right' ? 10 : -10;
-        seekTo(uiPosition() + delta);
-        hud.show({
-          icon: icon(delta > 0 ? 'forward' : 'backward'),
-          text: `${delta > 0 ? '+' : ''}${delta} 秒`,
-          sub: fmtTime(uiPosition()),
-        });
-      } else {
-        state.lastTap = { at: now, side };
+        togglePlay();
+        hud.show({ icon: icon(video.paused ? 'pause' : 'play'), text: video.paused ? '暂停' : '播放' }, 700);
+      } else if (g.wasIdle) {
+        // 本来就是收起的：单击只是把它亮出来（桌面鼠标悬停的效果），不再自动收
+        poke();
+      } else if (!video.paused) {
+        state.tapTimer = window.setTimeout(() => {
+          state.tapTimer = undefined;
+          toggleControls();
+        }, 300);
       }
     } else if (moved) {
       if (mode === 'seek' && Number.isFinite(pending)) seekTo(pending);
+      // 拖完松手就收起「±N 秒」：它只是拖动时的读数，手指离开后还挂着就是噪声
+      if (mode === 'seek') hud.hide();
       suppressNextClick();
     } else if (wasLong) {
       suppressNextClick();
@@ -1500,6 +1689,7 @@ function uiDuration() {
 
 /** 展示用的当前播放位置（转码时要把时间轴原点加回去） */
 function uiPosition() {
+  if (state.switchPos != null) return state.switchPos;
   const t = Number.isFinite(video.currentTime) ? video.currentTime : 0;
   return state.mode === 'hls' ? state.baseTime + t : t;
 }
@@ -1550,12 +1740,12 @@ function seekTo(target) {
   const dur = uiDuration();
   const t = Math.max(0, Math.min(dur > 0 ? dur - 0.2 : target, target));
 
-  if (state.mode === 'native') {
+  // 原片 / 缓存文件都是完整 MP4：直接 seek，不需要重开会话
+  if (state.mode !== 'hls') {
     if (Number.isFinite(video.duration)) video.currentTime = Math.min(t, Math.max(0, video.duration - 0.15));
     updateProgressUI();
     return;
   }
-
   // HLS：落在已转出的窗口内就直接 seek，否则重开一个从目标位置开始的会话
   const local = t - state.baseTime;
   const available = Number.isFinite(video.duration) ? video.duration : 0;
@@ -1885,7 +2075,15 @@ function showFirstHint() {
   if (state.hinted || store.get('hintShown', false)) return;
   state.hinted = true;
   store.set('hintShown', true);
-  window.setTimeout(() => toast('空格 播放/暂停 · ← → 快进 · F 全屏 · C 字幕 · ? 快捷键'), 1400);
+  window.setTimeout(() => {
+    // 触屏没有键盘：把手机上的手势讲一遍，比教人按空格有用
+    const touch = window.matchMedia?.('(hover: none)').matches;
+    toast(
+      touch
+        ? '双击暂停/播放 · 单击显示控制层 · 左右滑快进 · 上下滑音量/亮度 · 长按 2×'
+        : '空格 播放/暂停 · ← → 快进 · F 全屏 · C 字幕 · ? 快捷键',
+    );
+  }, 1400);
 }
 
 /** 显示控件并重置自动隐藏计时 */
@@ -1897,6 +2095,21 @@ function poke() {
       if (!video.paused && ccMenu.hidden && speedMenu.hidden && qualityMenu.hidden && ends.hidden) stage.classList.add('is-idle');
     }, IDLE_MS);
   }
+}
+
+/**
+ * 手机端单击画面 = 桌面把鼠标移到画面上：展开 / 收起控制层。
+ * 暂停时不收起——控制层里的播放键是唯一入口，藏起来会让人以为卡住了。
+ */
+function toggleControls() {
+  if (stage.classList.contains('is-idle')) {
+    poke();
+    return;
+  }
+  if (video.paused || !ends.hidden || !errorPanel.hidden) return;
+  if (state.idleTimer) window.clearTimeout(state.idleTimer);
+  closeMenus();
+  stage.classList.add('is-idle');
 }
 
 /* ────────────────────────────── 图标状态 ────────────────────────────── */
@@ -2199,6 +2412,8 @@ function hideEnds() {
 /* ────────────────────────────── 错误 ────────────────────────────── */
 
 function onVideoError() {
+  // 新源没起来也不要把位置永久钉在切源前那一刻：否则进度条、分享链接都会停在旧位置
+  state.switchPos = null;
   const code = video.error?.code ?? 0;
 
   // 剪辑的失败原因在服务端（源文件被删、参数不兼容、还在准备…），问一下再报

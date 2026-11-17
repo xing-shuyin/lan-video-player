@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>方案 B · 收藏条 + ⌘K —— 网站收藏设计</title>
+<meta name="theme-color" content="#07080b">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="proto.css">
+<style>
+  /* ── 方案 B 专属：收藏条常驻 + 命令面板 ─────────────────────────────── */
+  .bmbar {
+    position: sticky; top: 68px; z-index: 25;
+    display: flex; align-items: center; gap: 6px;
+    height: 46px; margin-bottom: 14px; padding: 0 2px;
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(10px);
+  }
+  .bmbar__label {
+    display: inline-flex; align-items: center; gap: 5px;
+    margin-right: 4px; font-size: 11px; font-weight: 650;
+    letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-mute);
+    white-space: nowrap;
+  }
+  .bmbar__label .icon { color: var(--warn); width: 13px; height: 13px; }
+  .bmbar__track { display: flex; align-items: center; gap: 2px; overflow: hidden; flex: 1 1 auto; }
+  .bmbar__item {
+    display: inline-flex; align-items: center; gap: 7px;
+    height: 30px; padding: 0 9px 0 6px; border-radius: 8px;
+    font-size: 12.5px; color: var(--text-dim); white-space: nowrap;
+    max-width: 190px;
+    transition: background 0.15s var(--ease), color 0.15s var(--ease), transform 0.15s var(--ease);
+  }
+  .bmbar__item span { overflow: hidden; text-overflow: ellipsis; }
+  .bmbar__item:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); transform: translateY(-1px); }
+  .bmbar__more {
+    display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 9px;
+    border-radius: 8px; font-size: 12px; color: var(--text-mute);
+    transition: background 0.15s, color 0.15s;
+  }
+  .bmbar__more:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
+  .bmbar__add {
+    display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px;
+    border-radius: 999px; font-size: 12.5px; font-weight: 600;
+    color: #d3ccff; background: var(--accent-soft);
+    border: 1px solid rgba(124, 92, 255, 0.34);
+    transition: background 0.16s, border-color 0.16s, transform 0.16s;
+  }
+  .bmbar__add:hover { background: rgba(124, 92, 255, 0.26); border-color: rgba(124, 92, 255, 0.55); transform: translateY(-1px); }
+
+  /* 背景里的媒体库（只为说明"收藏条长在哪个页面"） */
+  .lib-head { display: flex; align-items: center; gap: 10px; margin: 26px 0 14px; }
+  .lib-head h2 { font-size: 17px; }
+  .posters { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 14px; opacity: 0.85; }
+  .poster { border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: var(--bg-raised); }
+  .poster__img {
+    position: relative; aspect-ratio: 16 / 9;
+    background: linear-gradient(150deg, hsl(var(--h) 55% 28%), #0b0d12 75%);
+  }
+  .poster__img::after {
+    content: ""; position: absolute; inset: 0;
+    background: radial-gradient(120% 90% at 15% 10%, rgba(255, 255, 255, 0.14), transparent 60%);
+  }
+  .poster__img .dur {
+    position: absolute; right: 8px; bottom: 7px; z-index: 1;
+    padding: 1px 6px; border-radius: 6px; background: rgba(0, 0, 0, 0.66);
+    font-size: 10.5px; color: #e6e9f2;
+  }
+  .poster__body { padding: 9px 11px 11px; }
+  .poster__body b { display: block; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .poster__body span { font-size: 11.5px; color: var(--text-mute); }
+
+  /* ⌘K 面板 -------------------------------------------------------------- */
+  .palette-wrap {
+    position: fixed; inset: 0; z-index: 60;
+    display: flex; align-items: flex-start; justify-content: center;
+    padding: 12vh 16px 16px;
+    background: rgba(4, 5, 8, 0.66);
+    backdrop-filter: blur(9px) saturate(120%);
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.2s var(--ease);
+  }
+  .palette-wrap.is-on { opacity: 1; pointer-events: auto; }
+  .palette {
+    width: min(680px, 100%);
+    border-radius: 18px; overflow: hidden;
+    background: linear-gradient(180deg, rgba(22, 24, 32, 0.98), rgba(13, 15, 20, 0.99));
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 40px 90px -30px rgba(0, 0, 0, 0.95), 0 0 0 1px rgba(0, 0, 0, 0.4);
+    transform: translateY(-10px) scale(0.985);
+    transition: transform 0.24s var(--ease);
+  }
+  .palette-wrap.is-on .palette { transform: none; }
+
+  .palette__input { display: flex; align-items: center; gap: 11px; padding: 15px 16px; border-bottom: 1px solid var(--line); }
+  .palette__input > .icon { color: var(--text-mute); width: 19px; height: 19px; }
+  .palette__input input {
+    flex: 1; min-width: 0; height: 26px; background: none; border: 0; outline: none;
+    font-size: 15.5px; letter-spacing: -0.01em;
+  }
+  .palette__input input::placeholder { color: var(--text-mute); }
+  .key {
+    display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px;
+    border-radius: 6px; background: rgba(255, 255, 255, 0.07);
+    border: 1px solid var(--line-strong); color: var(--text-mute);
+    font-size: 11px; font-family: var(--font); font-weight: 550;
+  }
+
+  .palette__body { max-height: min(52vh, 430px); overflow-y: auto; padding: 8px; }
+  .pgroup { padding: 8px 10px 4px; font-size: 10.5px; font-weight: 650; letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-mute); }
+  .prow {
+    position: relative;
+    display: flex; align-items: center; gap: 11px;
+    width: 100%; padding: 8px 10px; border-radius: 10px; text-align: left;
+    color: var(--text-dim);
+    transition: background 0.13s var(--ease), color 0.13s var(--ease);
+  }
+  .prow + .prow { margin-top: 1px; }
+  .prow:hover { background: rgba(255, 255, 255, 0.05); color: var(--text); }
+  .prow.is-active { background: linear-gradient(90deg, rgba(124, 92, 255, 0.22), rgba(124, 92, 255, 0.07)); color: #fff; }
+  .prow.is-active::before {
+    content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 2px; border-radius: 2px;
+    background: var(--accent);
+  }
+  .prow__t { min-width: 0; flex: 1; }
+  .prow__t b { display: block; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .prow__t span { display: block; font-size: 11.5px; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .prow__tags { display: flex; gap: 4px; flex: 0 0 auto; }
+  .prow__tag {
+    padding: 1px 7px; border-radius: 999px; font-size: 10.5px;
+    background: rgba(255, 255, 255, 0.055); border: 1px solid var(--line); color: var(--text-mute);
+  }
+  .prow__enter { flex: 0 0 auto; opacity: 0; transition: opacity 0.14s; }
+  .prow.is-active .prow__enter { opacity: 1; }
+  .prow--url { background: rgba(78, 214, 164, 0.07); border: 1px dashed rgba(78, 214, 164, 0.3); }
+  .prow--url .prow__t b { color: #d9fff1; }
+  .prow--url.is-active { background: rgba(78, 214, 164, 0.13); }
+
+  .palette__foot {
+    display: flex; align-items: center; gap: 12px; flex-wrap: nowrap; overflow: hidden;
+    padding: 9px 14px; border-top: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.018);
+    font-size: 11px; color: var(--text-mute); white-space: nowrap;
+  }
+  .palette__foot .key { min-width: 20px; height: 20px; font-size: 10.5px; padding: 0 5px; }
+  .palette__foot .hint { display: inline-flex; align-items: center; gap: 5px; }
+  .palette__foot .spacer { flex: 1; }
+
+  .pempty { display: grid; place-items: center; gap: 6px; padding: 34px 16px 40px; text-align: center; color: var(--text-mute); }
+  .pempty b { color: var(--text-dim); font-size: 13.5px; font-weight: 600; }
+
+  /* 收藏条为空时的引导 */
+  .bmbar__hint { font-size: 11.5px; color: var(--text-mute); padding-left: 4px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M7 4.6c0-.8.9-1.3 1.6-.9l10.2 6.4c.6.4.6 1.3 0 1.7L8.6 18.3c-.7.4-1.6-.1-1.6-.9z" fill="currentColor" stroke="none"/></svg>
+      </span>
+      局域网影院
+    </a>
+    <div class="search">
+      <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <input type="search" placeholder="搜索片名、文件名…" aria-label="搜索视频">
+      <kbd>/</kbd>
+    </div>
+    <div class="topbar-actions">
+      <span class="pill">128 个视频</span>
+      <button class="ghost-btn" id="open-palette" type="button">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M12 3.6l2.5 5.1 5.6.8-4 3.9 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4-3.9 5.6-.8z" fill="currentColor" stroke="none"/></svg>
+        <span class="hide-sm">收藏</span>
+        <span class="key" style="margin-left:2px">⌘K</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- 收藏条：常驻一行，永远一次点击 -->
+  <nav class="bmbar" aria-label="收藏条">
+    <span class="bmbar__label">
+      <svg class="icon" viewBox="0 0 24 24"><path d="M12 3.6l2.5 5.1 5.6.8-4 3.9 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4-3.9 5.6-.8z" fill="currentColor" stroke="none"/></svg>
+      收藏
+    </span>
+    <div class="bmbar__track" id="bmbar-track"></div>
+    <button class="bmbar__more" id="bmbar-more" type="button">
+      更多 <span class="tnum" id="bmbar-rest">12</span>
+      <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
+    </button>
+    <button class="bmbar__add" id="bmbar-add" type="button">
+      <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      收藏当前页
+    </button>
+  </nav>
+
+  <div class="lib-head">
+    <h2>继续观看</h2>
+    <span class="pill">4 个</span>
+  </div>
+  <div class="posters" id="posters"></div>
+
+  <div class="lib-head">
+    <h2>全部视频</h2>
+    <span class="pill">128 个</span>
+  </div>
+  <div class="posters" id="posters2"></div>
+</div>
+
+<!-- ⌘K 命令面板 -->
+<div class="palette-wrap" id="palette-wrap" role="dialog" aria-modal="true" aria-labelledby="palette-title">
+  <div class="palette">
+    <div class="palette__input">
+      <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <input id="pq" type="text" placeholder="搜索收藏，或粘贴网址…" autocomplete="off" spellcheck="false" aria-labelledby="palette-title">
+      <span class="key">Esc</span>
+    </div>
+    <div class="palette__body" id="pbody"></div>
+    <div class="palette__foot">
+      <span class="hint"><span class="key">↑</span><span class="key">↓</span> 选择</span>
+      <span class="hint"><span class="key">↵</span> 打开</span>
+      <span class="hint"><span class="key">⌘↵</span> 新标签</span>
+      <span class="hint"><span class="key">⌥S</span> 收藏当前页</span>
+      <span class="spacer"></span>
+      <span id="pcount" class="tnum"></span>
+    </div>
+  </div>
+</div>
+
+<script src="data.js"></script>
+<script src="proto.js"></script>
+<script>
+(function () {
+"use strict";
+const { BOOKMARKS, hostOf, hueOf, letterOf, ago, frequent } = window.DATA;
+const { $, esc, toast, mountSwitch } = window.P;
+
+mountSwitch("b-omnibar.html");
+
+/* 收藏条：最近 + 常看混排，超出部分折进「更多」 */
+const barItems = [...BOOKMARKS].sort((a, b) => (a.last ?? 1e9) - (b.last ?? 1e9)).slice(0, 7);
+$("#bmbar-track").innerHTML = barItems.map((b) => `
+  <a class="bmbar__item" href="${b.url}" target="_blank" rel="noreferrer" title="${esc(b.title)} · ${hostOf(b.url)}">
+    <span class="fav fav--xs" style="--h:${hueOf(hostOf(b.url))}">${letterOf(b.title)}</span>
+    <span>${esc(b.title)}</span>
+  </a>`).join("");
+$("#bmbar-rest").textContent = BOOKMARKS.length - barItems.length;
+
+/* 背景里的媒体库 */
+const posterHTML = ([t, d, h]) => `<article class="poster">
+    <div class="poster__img" style="--h:${h}"><span class="dur tnum">${d}</span></div>
+    <div class="poster__body"><b>${t}</b><span>昨天 · 1080p</span></div>
+  </article>`;
+
+$("#posters").innerHTML = [
+  ["让子弹飞", "2:12:34", 8], ["沙丘 2", "2:46:02", 212],
+  ["漫长的季节 S01E04", "48:12", 34], ["奥本海默", "3:00:09", 274],
+].map(posterHTML).join("");
+
+$("#posters2").innerHTML = [
+  ["怪物猎人", "1:44:20", 96], ["灌篮高手", "2:04:11", 148], ["疯狂动物城", "1:48:30", 12],
+  ["三体 S01E06", "52:08", 300], ["疯狂的麦克斯", "2:00:47", 26], ["年会不能停", "2:04:02", 190],
+  ["看不见的客人", "1:46:12", 330], ["路边的野餐", "1:18:05", 58],
+].map(posterHTML).join("");
+
+/* ── 命令面板 ─────────────────────────────────────────────────────────── */
+const wrap = $("#palette-wrap");
+const input = $("#pq");
+const body = $("#pbody");
+let active = 0;
+let rows = [];
+
+function score(b, q) {
+  if (!q) return 1;
+  const t = (b.title + " " + hostOf(b.url) + " " + b.tags.join(" ")).toLowerCase();
+  if (t.includes(q)) return 100 - t.indexOf(q);
+  let i = 0;
+  for (const ch of t) { if (ch === q[i]) i++; if (i === q.length) return 1; }
+  return 0;
+}
+
+function looksLikeUrl(v) {
+  return /^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(v.trim());
+}
+
+function renderPalette() {
+  const q = input.value.trim().toLowerCase();
+  const url = looksLikeUrl(input.value);
+  const hits = BOOKMARKS
+    .map((b) => ({ b, s: score(b, q) }))
+    .filter((x) => x.s > 0)
+    .sort((x, y) => y.s - x.s || (x.b.last ?? 1e9) - (y.b.last ?? 1e9))
+    .slice(0, 8)
+    .map((x) => x.b);
+
+  const recentList = BOOKMARKS.filter((b) => b.last != null).sort((a, b) => a.last - b.last).slice(0, 4);
+  const groups = q
+    ? [[url ? "把这个网址收进来" : "搜索结果", url ? [] : hits]]
+    : [
+        ["最近打开", recentList],
+        ["常看", frequent(BOOKMARKS, 6).filter((b) => !recentList.includes(b))],
+      ];
+
+  rows = [];
+  let html = `<div class="pgroup" style="display:none">${esc(q)}</div>`;
+
+  if (url) {
+    rows.push({ kind: "url", url: input.value.trim() });
+  }
+
+  html = groups.map(([label, list]) => {
+    if (!list.length) return "";
+    return `<div class="pgroup">${label}</div>` + list.map((b) => {
+      rows.push({ kind: "bm", b });
+      return rowHTML(b);
+    }).join("");
+  }).join("");
+
+  if (!rows.length) {
+    html = `<div class="pempty">
+      <svg class="icon" style="width:24px;height:24px;opacity:.45" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <b>没有匹配的收藏</b>
+      <span>在地址栏打开新站点后，按 ⌥S 就能收进这里</span>
+    </div>`;
+  }
+
+  active = Math.min(active, Math.max(rows.length - 1, 0));
+  body.innerHTML = html;
+  body.querySelectorAll(".prow").forEach((el, i) => el.classList.toggle("is-active", i === active));
+  $("#pcount").textContent = rows.length ? `${rows.length} 个结果` : "";
+}
+
+function rowHTML(b) {
+  const hue = hueOf(hostOf(b.url));
+  return `<button class="prow" type="button" data-id="${b.id}">
+    <span class="fav fav--sm" style="--h:${hue}">${letterOf(b.title)}</span>
+    <span class="prow__t"><b>${esc(b.title)}</b><span>${hostOf(b.url)} · ${ago(b.last)} · ${b.opens} 次</span></span>
+    <span class="prow__tags">${b.tags.slice(0, 2).map((t) => `<span class="prow__tag">${t}</span>`).join("")}</span>
+    <span class="prow__enter"><span class="key">↵</span></span>
+  </button>`;
+}
+
+function renderUrlRow(url) {
+  const host = hostOf(url);
+  return `<button class="prow prow--url" type="button" data-url="${esc(url)}">
+    <span class="fav fav--sm" style="--h:${hueOf(host)}">${letterOf(host)}</span>
+    <span class="prow__t"><b>收藏 ${esc(host)}</b><span>${esc(url)}</span></span>
+    <span class="prow__tags"><span class="prow__tag">新收藏</span></span>
+    <span class="prow__enter"><span class="key">↵</span></span>
+  </button>`;
+}
+
+/* 把 URL 行插到最前面 */
+const origRender = renderPalette;
+renderPalette = function () {
+  origRender();
+  if (looksLikeUrl(input.value) && !body.querySelector(".prow--url")) {
+    body.insertAdjacentHTML("afterbegin", `<div class="pgroup">收藏这个网址</div>` + renderUrlRow(input.value.trim()));
+    rows.unshift({ kind: "url", url: input.value.trim() });
+    body.querySelectorAll(".prow").forEach((el, i) => el.classList.toggle("is-active", i === active));
+  }
+};
+
+function openPalette() {
+  wrap.classList.add("is-on");
+  input.value = ""; active = 0;
+  renderPalette();
+  setTimeout(() => input.focus(), 30);
+}
+function closePalette() {
+  wrap.classList.remove("is-on");
+  input.blur();
+}
+
+function activate(i) {
+  const row = rows[i];
+  if (!row) return;
+  if (row.kind === "url") {
+    toast(`已收藏 <b>${esc(hostOf(row.url))}</b> · 分组「稍后读」`);
+    closePalette();
+    return;
+  }
+  const b = row.b;
+  toast(`打开 <b>${esc(b.title)}</b> · 记一次访问`);
+  window.open(b.url, "_blank", "noreferrer");
+  closePalette();
+}
+
+input.addEventListener("input", () => { active = 0; renderPalette(); });
+body.addEventListener("click", (e) => {
+  const row = e.target.closest(".prow");
+  if (!row) return;
+  activate([...body.querySelectorAll(".prow")].indexOf(row));
+});
+
+document.addEventListener("keydown", (e) => {
+  const on = wrap.classList.contains("is-on");
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault(); on ? closePalette() : openPalette(); return;
+  }
+  if (!on) return;
+  if (e.key === "Escape") { e.preventDefault(); closePalette(); }
+  if (e.key === "ArrowDown") { e.preventDefault(); active = (active + 1) % Math.max(rows.length, 1); renderPalette(); }
+  if (e.key === "ArrowUp") { e.preventDefault(); active = (active - 1 + rows.length) % Math.max(rows.length, 1); renderPalette(); }
+  if (e.key === "Enter") { e.preventDefault(); activate(active); }
+});
+
+wrap.addEventListener("click", (e) => { if (e.target === wrap) closePalette(); });
+$("#open-palette").addEventListener("click", openPalette);
+$("#bmbar-more").addEventListener("click", openPalette);
+$("#bmbar-add").addEventListener("click", () =>
+  toast(`已收藏当前页面 <b>局域网影院 · 首页</b>`));
+
+/* 首屏自动展开一次，评审一进来就能看到主角；Esc 后收藏条仍在那儿 */
+setTimeout(openPalette, 500);
+})();
+</script>
+</body>
+</html>

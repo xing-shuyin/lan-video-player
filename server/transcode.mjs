@@ -4,10 +4,15 @@
 //   remux  容器不合适但编码都支持 → -c copy，几乎零 CPU
 //   audio  画面能播、音频不能播   → 只重编音频（AAC）
 //   video  画面编码不支持         → 重编视频（优先硬件编码器）
+//
+// 转完整片的结果会交给 renditions 缓存成普通 MP4（见 rendition.mjs）：
+// 同一部片、同一画质再看时直接播缓存，连 ffmpeg 都不用起。
 import path from 'node:path';
 import fsp from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+
+/** @typedef {import('./rendition.mjs').Renditions} Renditions */
 
 /** 分片时长（秒）。越短起播越快，但请求更多 */
 const SEGMENT_SECONDS = 4;
@@ -29,6 +34,39 @@ export const QUALITIES = /** @type {Record<string, {height: number, crf: number,
 /** 能直接放进 HLS/fMP4 的编码 */
 const COPY_VIDEO = new Set(['h264']);
 const COPY_AUDIO = new Set(['aac']);
+
+/**
+ * 能用更少 CPU 就绝不多花：根据编码信息决定播放方式
+ * @param {{vcodec: string, acodec: string}} item
+ * @returns {'remux'|'audio'|'video'}
+ */
+export function chooseMode(item) {
+  const v = (item.vcodec ?? '').toLowerCase();
+  const a = (item.acodec ?? '').toLowerCase();
+  const vOk = COPY_VIDEO.has(v);
+  const aOk = COPY_AUDIO.has(a);
+  if (vOk && aOk) return 'remux';
+  if (vOk) return 'audio';
+  return 'video';
+}
+
+/**
+ * 把请求参数收敛成"同一份编码成果"的标志：同一画质、同一音轨才复用。
+ * 实时会话与整片缓存必须用同一套规则，否则两边算出来的键对不上，缓存永远不命中。
+ * @param {{ vcodec: string, acodec: string }} item
+ * @param {{ quality?: string, mode?: string, audio?: number }} [params]
+ * @returns {{ mode: 'remux'|'audio'|'video', quality: string, audio: number }}
+ */
+export function normalizeParams(item, params = {}) {
+  const quality = typeof params.quality === 'string' && Object.hasOwn(QUALITIES, params.quality) ? params.quality : 'auto';
+  const audio = Number.isInteger(params.audio) && /** @type {number} */ (params.audio) >= 0 ? /** @type {number} */ (params.audio) : 0;
+  // 用户明确选了分辨率就必须重编码（copy 没办法缩放）；没选才按最优策略走
+  const fallback = quality === 'auto' ? chooseMode(item) : 'video';
+  const mode = /** @type {'remux'|'audio'|'video'} */ (
+    params.mode && ['remux', 'audio', 'video'].includes(params.mode) ? params.mode : fallback
+  );
+  return { mode, quality, audio };
+}
 
 /**
  * @typedef {{ crf: number, fps: number, segment: number }} EncCtx
@@ -85,6 +123,7 @@ const CANDIDATES = /** @type {EncoderSpec[]} */ ([
  * @property {string} encoder
  * @property {number} width
  * @property {number} height
+ * @property {import('./library.mjs').MediaItem} item 会话对应的条目（结束后据此落地缓存）
  */
 
 export class Transcoder {
@@ -98,15 +137,21 @@ export class Transcoder {
   #usable = [];
   /** @type {NodeJS.Timeout|null} */
   #gcTimer = null;
+  /** @type {Renditions|null} */
+  #renditions = null;
 
   /** 是否可用（ffmpeg 存在且至少一个编码器可用） */
   available = false;
   /** 探测结论说明，用于日志 */
   note = '未初始化';
 
-  /** @param {string} cacheDir */
-  constructor(cacheDir) {
+  /**
+   * @param {string} cacheDir
+   * @param {{ renditions?: Renditions }} [opts]
+   */
+  constructor(cacheDir, opts = {}) {
     this.#cacheDir = path.join(cacheDir, 'hls');
+    this.#renditions = opts.renditions ?? null;
   }
 
   /**
@@ -115,6 +160,7 @@ export class Transcoder {
    */
   async init() {
     await fsp.mkdir(this.#cacheDir, { recursive: true });
+    await this.#cleanSessions();
 
     // 并行自检，避免启动时串行等三个 ffmpeg
     const results = await Promise.all(
@@ -129,6 +175,32 @@ export class Transcoder {
 
     this.#gcTimer = setInterval(() => this.gc(), 30_000);
     this.#gcTimer.unref?.();
+  }
+
+  /**
+   * 上次进程留下的会话目录已经没人认领了（会话只活在内存里），启动时直接清掉。
+   * 不清的话，每看一次片就多一份没人删的分片，攒到几十 GB 也没人发现。
+   * 只删「最近没被写过」的：万一同一台机器上还开着另一个实例，它的活会话不会被误删。
+   */
+  async #cleanSessions() {
+    /** @type {import('node:fs').Dirent[]} */
+    let entries = [];
+    try {
+      entries = await fsp.readdir(this.#cacheDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const cutoff = Date.now() - 10 * 60_000;
+    let removed = 0;
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const target = path.join(this.#cacheDir, entry.name);
+      const stat = await fsp.stat(target).catch(() => null);
+      if (!stat || stat.mtimeMs > cutoff) continue;
+      await fsp.rm(target, { recursive: true, force: true }).catch(() => {});
+      removed++;
+    }
+    if (removed) console.log(`[transcode] 清理了 ${removed} 个上次运行留下的会话目录`);
   }
 
   /** 供前端展示的能力信息 */
@@ -152,7 +224,20 @@ export class Transcoder {
       encoder: this.#encoder?.name ?? null,
       hardware: this.#encoder?.hw ?? false,
       qualities: Object.entries(QUALITIES).map(([value, q]) => ({ value, label: q.label })),
+      // 缓存目录与占用：前端在画质菜单里显示「已缓存」靠它们
+      cache: this.#renditions?.stats() ?? null,
     };
+  }
+
+  /**
+   * 后台把整片转成缓存 MP4；和实时会话用同一个编码器、同一套取舍
+   * @param {import('./library.mjs').MediaItem} item
+   * @param {{ quality?: string, mode?: string, audio?: number }} [params]
+   */
+  encodeRendition(item, params = {}) {
+    if (!this.available || !this.#encoder) throw new Error(this.note);
+    if (!this.#renditions) throw new Error('缓存目录不可用');
+    return this.#renditions.encode(item, params, this.#encoder);
   }
 
   /**
@@ -160,23 +245,37 @@ export class Transcoder {
    * @param {{vcodec: string, acodec: string}} item
    * @returns {'remux'|'audio'|'video'}
    */
-  static chooseMode(item) {
-    const v = item.vcodec.toLowerCase();
-    const a = item.acodec.toLowerCase();
-    const vOk = COPY_VIDEO.has(v);
-    const aOk = COPY_AUDIO.has(a);
-    if (vOk && aOk) return 'remux';
-    if (vOk) return 'audio';
-    return 'video';
-  }
-
   /**
-   * 开启一个转码会话
-   * @param {{id: string, absPath: string, width: number, height: number, vcodec: string, acodec: string, fps: number}} item
+   * 开启一个转码会话；已经有现成缓存就直接给出缓存文件，不起 ffmpeg
+   * @param {import('./library.mjs').MediaItem} item
    * @param {{start?: number, quality?: string, mode?: string, audio?: number}} [opts]
    */
   async start(item, opts = {}) {
     if (!this.available || !this.#encoder) throw new Error('转码不可用：缺少 ffmpeg 或 H.264 编码器');
+
+    const start = Math.max(0, Number(opts.start) || 0);
+    const { mode, quality, audio } = normalizeParams(item, opts);
+
+    // 之前完整转过同一部片、同一画质、同一音轨：直接播那个 MP4
+    const cached = this.#renditions?.find(item, { mode, quality, audio });
+    if (cached) {
+      this.#renditions?.touch(cached.key);
+      return {
+        sid: '',
+        cached: true,
+        // 缓存是整片，起点由播放器自己 seek；这里固定从 0 开始
+        start: 0,
+        duration: item.duration || cached.duration,
+        file: this.#renditions?.urlFor(cached.key) ?? '',
+        mode: cached.mode,
+        quality: cached.quality,
+        audio: cached.audio,
+        size: cached.bytes,
+        encoder: cached.encoder,
+        hardware: this.#encoder.hw,
+        created: cached.createdAt,
+      };
+    }
 
     // 会话数超限时先回收最旧的
     while (this.#sessions.size >= MAX_SESSIONS) {
@@ -185,20 +284,11 @@ export class Transcoder {
       this.stop(oldest.sid);
     }
 
-    const start = Math.max(0, Number(opts.start) || 0);
-    const quality = opts.quality && opts.quality in QUALITIES ? opts.quality : 'auto';
-    // 用户明确选了分辨率就必须重编码（copy 没办法缩放）；没选才按最优策略走
-    const fallbackMode = quality === 'auto' ? Transcoder.chooseMode(item) : 'video';
-    const mode = /** @type {'remux'|'audio'|'video'} */ (
-      opts.mode && ['remux', 'audio', 'video'].includes(opts.mode) ? opts.mode : fallbackMode
-    );
-
     const sid = randomBytes(6).toString('hex');
     const dir = path.join(this.#cacheDir, sid);
     await fsp.mkdir(dir, { recursive: true });
 
     const q = QUALITIES[quality];
-    const audio = Number.isInteger(opts.audio) && /** @type {number} */ (opts.audio) >= 0 ? /** @type {number} */ (opts.audio) : 0;
     const args = buildArgs({
       input: item.absPath,
       dir,
@@ -238,6 +328,7 @@ export class Transcoder {
       encoder: this.#encoder.name,
       width: item.width,
       height: item.height,
+      item,
     };
     this.#sessions.set(sid, session);
 
@@ -266,6 +357,13 @@ export class Transcoder {
         console.warn(`[transcode] ${sid} 失败：${session.error}`);
       } else {
         session.encoded = Math.max(session.encoded, start);
+        // 从 0 一路转到了结尾：这份分片就是整片，顺手重封装置成缓存
+        void this.#renditions
+          ?.promote(item, session)
+          .then((meta) => {
+            if (meta) console.log(`[rendition] 已缓存 ${item.title}（${meta.quality} ${meta.mode} ${(meta.bytes / 1048576).toFixed(0)}MB）`);
+          })
+          .catch((err) => console.warn(`[rendition] 落地失败 ${item.title}：${err instanceof Error ? err.message : err}`));
       }
     });
 
@@ -401,6 +499,47 @@ function buildArgs({ input, dir, start, mode, q, encoder, sourceHeight, fps, aud
   }
 
   args.push('index.m3u8');
+  return args;
+}
+
+/**
+ * 整片落地用的参数：取舍和实时会话完全一致，只是输出一个可拖动的普通 MP4。
+ * 这里不能带 -ss，缓存要的就是从头到尾的完整片子。
+ * @param {object} opts
+ * @param {string} opts.input
+ * @param {string} opts.output
+ * @param {'remux'|'audio'|'video'} opts.mode
+ * @param {{height: number, crf: number}} opts.q
+ * @param {EncoderSpec} opts.encoder
+ * @param {number} opts.sourceHeight
+ * @param {number} opts.fps
+ * @param {number} [opts.audio]
+ * @returns {string[]}
+ */
+export function buildFileArgs({ input, output, mode, q, encoder, sourceHeight, fps, audio = 0 }) {
+  /** @type {string[]} */
+  const args = ['-hide_banner', '-nostdin', '-v', 'error', '-progress', 'pipe:1', '-nostats'];
+  args.push('-i', input);
+  args.push('-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn');
+  args.push('-max_muxing_queue_size', '1024');
+
+  if (mode === 'remux' || mode === 'audio') {
+    args.push('-c:v', 'copy');
+  } else {
+    args.push(...encoder.args({ crf: q.crf, fps, segment: SEGMENT_SECONDS }));
+    if (q.height > 0 && sourceHeight > q.height) {
+      args.push('-vf', `scale=-2:${q.height}`);
+    }
+  }
+
+  if (mode === 'remux') {
+    args.push('-c:a', 'copy');
+  } else {
+    args.push('-c:a', 'aac', '-b:a', '160k', '-ac', '2');
+  }
+
+  // +faststart：把 moov 挪到文件头，播放器不用先读结尾就能拖动
+  args.push('-movflags', '+faststart', '-f', 'mp4', output);
   return args;
 }
 

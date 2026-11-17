@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>方案 D · 右侧收藏栏 —— 网站收藏设计</title>
+<meta name="theme-color" content="#07080b">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="proto.css">
+<style>
+  /* ── 方案 D 专属：常驻侧栏 + 拖进来就收 ─────────────────────────────── */
+  body { padding-right: 336px; transition: padding-right 0.26s var(--ease); }
+  body.is-collapsed { padding-right: 64px; }
+  .page { max-width: 1180px; }
+
+  /* 主内容：一个"正在看"的播放页，说明收藏栏不抢戏 */
+  .watch { padding: 20px 0 40px; }
+  .player {
+    position: relative; aspect-ratio: 2.39 / 1; border-radius: 18px; overflow: hidden;
+    background:
+      radial-gradient(70% 55% at 32% 12%, rgba(247, 185, 85, 0.28), transparent 70%),
+      radial-gradient(90% 80% at 80% 90%, rgba(124, 92, 255, 0.14), transparent 70%),
+      linear-gradient(165deg, #241a11 0%, #0d0b09 62%, #08080a 100%);
+    border: 1px solid var(--line-strong);
+    box-shadow: 0 30px 60px -34px #000, inset 0 0 120px 30px rgba(0, 0, 0, 0.55);
+    display: grid; place-items: center;
+  }
+  .player__tag {
+    position: absolute; left: 14px; top: 14px; z-index: 1;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px;
+    background: rgba(0, 0, 0, 0.42); border: 1px solid rgba(255, 255, 255, 0.14);
+    font-size: 11px; color: rgba(255, 255, 255, 0.78); backdrop-filter: blur(6px);
+  }
+  .player__tag .rec { width: 5px; height: 5px; border-radius: 99px; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .player__play {
+    position: relative; z-index: 1;
+    display: grid; place-items: center; width: 72px; height: 72px; border-radius: 99px;
+    background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.28);
+    backdrop-filter: blur(6px);
+    transition: transform 0.2s var(--ease), background 0.2s;
+  }
+  .player__play:hover { transform: scale(1.06); background: rgba(255, 255, 255, 0.18); }
+  .player__play .icon { width: 26px; height: 26px; margin-left: 3px; }
+  .player__bar {
+    position: absolute; left: 16px; right: 16px; bottom: 14px; z-index: 1;
+    display: flex; align-items: center; gap: 12px;
+    font-size: 11.5px; color: rgba(255, 255, 255, 0.7); font-variant-numeric: tabular-nums;
+  }
+  .player__progress { flex: 1; height: 4px; border-radius: 99px; background: rgba(255, 255, 255, 0.16); }
+  .player__progress i { display: block; width: 34%; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+
+  .watch h1 { display: flex; align-items: center; gap: 10px; margin: 20px 0 6px; font-size: 24px; letter-spacing: -0.025em; }
+  .watch .meta { margin: 0; font-size: 12.5px; color: var(--text-mute); }
+  .watch .desc { margin: 14px 0 0; max-width: 62ch; font-size: 13.5px; line-height: 1.7; color: var(--text-dim); }
+
+  .links { margin-top: 22px; padding: 16px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); }
+  .links__label {
+    display: flex; align-items: center; gap: 7px; margin-bottom: 11px;
+    font-size: 11px; font-weight: 650; letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-mute);
+  }
+  .links__label .tip { margin-left: auto; letter-spacing: 0; text-transform: none; font-weight: 400; font-size: 11px; }
+  .link-chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .link-chip {
+    display: inline-flex; align-items: center; gap: 8px;
+    height: 34px; padding: 0 13px 0 8px; border-radius: 10px;
+    background: rgba(255, 255, 255, 0.05); border: 1px solid var(--line);
+    font-size: 12.5px; color: var(--text-dim); cursor: grab;
+    transition: background 0.16s, border-color 0.16s, transform 0.16s;
+  }
+  .link-chip:hover { background: rgba(255, 255, 255, 0.09); border-color: var(--line-strong); color: var(--text); transform: translateY(-1px); }
+  .link-chip:active { cursor: grabbing; }
+  .link-chip.is-dragging { opacity: 0.4; }
+  .link-chip .fav { width: 22px; height: 22px; border-radius: 7px; font-size: 11px; }
+
+  .upnext { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; margin-top: 12px; }
+  .up {
+    display: flex; align-items: center; gap: 10px; padding: 9px;
+    border-radius: 12px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.03);
+    transition: background 0.16s, border-color 0.16s;
+  }
+  .up:hover { background: rgba(255, 255, 255, 0.07); border-color: var(--line-strong); }
+  .up__img { width: 54px; aspect-ratio: 16 / 9; border-radius: 7px; background: linear-gradient(150deg, hsl(var(--h) 50% 34%), #0b0d12); flex: 0 0 auto; }
+  .up b { display: block; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .up span { font-size: 11px; color: var(--text-mute); }
+
+  /* 侧栏 ------------------------------------------------------------------ */
+  .drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; z-index: 40;
+    width: 336px; display: flex; flex-direction: column;
+    background: linear-gradient(180deg, rgba(13, 15, 20, 0.96), rgba(9, 10, 14, 0.98));
+    border-left: 1px solid var(--line-strong);
+    box-shadow: -30px 0 60px -40px #000;
+    backdrop-filter: blur(18px);
+    transition: width 0.26s var(--ease), transform 0.26s var(--ease);
+  }
+  .drawer.is-collapsed { width: 64px; }
+  body.is-collapsed:not(.is-dragging) .drawer { width: 64px; }
+
+  .drawer__head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 18px 14px 12px; border-bottom: 1px solid var(--line);
+  }
+  .drawer__head h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  .drawer__head .icon-star { color: var(--warn); width: 15px; height: 15px; }
+  .drawer__head .spacer { flex: 1; }
+
+  .drawer__search { position: relative; display: flex; align-items: center; gap: 7px; margin: 12px 14px 6px; padding: 0 10px; height: 32px; border-radius: 9px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--line); }
+  .drawer__search .icon { width: 14px; height: 14px; color: var(--text-mute); }
+  .drawer__search input { flex: 1; min-width: 0; background: none; border: 0; outline: none; font-size: 12.5px; }
+  .drawer__search input::placeholder { color: var(--text-mute); }
+
+  .drawer__body { flex: 1; overflow-y: auto; padding: 4px 8px 14px; }
+  .drawer__foot {
+    display: flex; align-items: center; gap: 6px;
+    padding: 10px 12px; border-top: 1px solid var(--line);
+    font-size: 11.5px; color: var(--text-mute);
+  }
+  .drawer__foot .spacer { flex: 1; }
+
+  /* 分组 ------------------------------------------------------------------ */
+  .rgroup + .rgroup { margin-top: 4px; }
+  .rgroup__head {
+    display: flex; align-items: center; gap: 7px; width: 100%;
+    padding: 8px 8px 6px; border-radius: 8px;
+    font-size: 11px; font-weight: 650; letter-spacing: 0.1em; text-transform: uppercase;
+    color: var(--text-mute);
+  }
+  .rgroup__head:hover { color: var(--text-dim); background: rgba(255, 255, 255, 0.03); }
+  .rgroup__head .chev { transition: transform 0.2s var(--ease); width: 13px; height: 13px; }
+  .rgroup.is-closed .chev { transform: rotate(-90deg); }
+  .rgroup.is-closed .rgroup__list { display: none; }
+  .rgroup__head .n { margin-left: auto; font-size: 10.5px; letter-spacing: 0; color: var(--text-mute); }
+  .rgroup__list { display: grid; gap: 1px; padding: 0 0 4px; }
+
+  .ri {
+    display: flex; align-items: center; gap: 9px;
+    padding: 6px 8px; border-radius: 9px; color: var(--text-dim);
+    transition: background 0.14s, color 0.14s;
+  }
+  .ri:hover { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+  .ri .fav { width: 22px; height: 22px; border-radius: 7px; font-size: 10.5px; }
+  .ri__t { min-width: 0; flex: 1; }
+  .ri__t b { display: block; font-size: 12.5px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ri__t span { display: block; font-size: 10.5px; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ri__x {
+    display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px;
+    color: var(--text-mute); opacity: 0; transition: opacity 0.14s, background 0.14s, color 0.14s;
+  }
+  .ri:hover .ri__x { opacity: 1; }
+  .ri__x:hover { background: rgba(255, 93, 108, 0.16); color: #ff9aa4; }
+
+  /* 收件箱 */
+  .inbox { margin: 10px 6px 6px; padding: 8px; border-radius: 12px; background: rgba(247, 185, 85, 0.07); border: 1px dashed rgba(247, 185, 85, 0.32); }
+  .inbox__head { display: flex; align-items: center; gap: 7px; padding: 2px 4px 6px; font-size: 11px; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; color: var(--warn); }
+  .inbox__head .spacer { flex: 1; }
+  .inbox__head button { font-size: 11px; letter-spacing: 0; text-transform: none; color: var(--warn); opacity: 0.9; }
+  .inbox__head button:hover { text-decoration: underline; }
+  .inbox .ri__x { display: grid; }
+  .inbox .ri__x { opacity: 0.6; }
+
+  /* 折叠态竖排图标 */
+  .drawer.is-collapsed .drawer__head h2 span,
+  .drawer.is-collapsed .drawer__search,
+  .drawer.is-collapsed .drawer__foot,
+  .drawer.is-collapsed .drawer__body,
+  .drawer.is-collapsed .drawer__head .spacer { display: none; }
+  .drawer.is-collapsed .drawer__head { flex-direction: column; gap: 10px; padding: 16px 0; border-bottom: 0; }
+  .drawer.is-collapsed .drawer__head .icon-btn .icon { transform: rotate(180deg); }
+  .mini { display: none; flex-direction: column; align-items: center; gap: 8px; padding: 6px 0; }
+  .drawer.is-collapsed .mini { display: flex; }
+  .mini .fav { width: 30px; height: 30px; border-radius: 9px; font-size: 12px; }
+  .mini .more { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: rgba(255, 255, 255, 0.07); border: 1px solid var(--line); color: var(--text-dim); font-size: 11px; }
+
+  /* 拖拽落点 */
+  .drop-hint {
+    position: absolute; inset: 8px; z-index: 5; display: none;
+    place-items: center; align-content: center; gap: 8px; text-align: center;
+    border-radius: 14px; border: 2px dashed rgba(124, 92, 255, 0.65);
+    background: rgba(124, 92, 255, 0.12); backdrop-filter: blur(2px);
+    color: #d9d1ff; font-size: 12.5px; font-weight: 600;
+  }
+  .drop-hint .icon { width: 22px; height: 22px; }
+  body.is-dragging .drawer { box-shadow: -30px 0 70px -30px rgba(124, 92, 255, 0.6); }
+  body.is-dragging .drop-hint { display: grid; }
+  body.is-dragging .drawer.is-collapsed { width: 220px; }
+
+  .flash { animation: flash 0.9s var(--ease); }
+  @keyframes flash {
+    0% { background: rgba(124, 92, 255, 0.4); }
+    100% { background: transparent; }
+  }
+
+  .drawer-toggle { display: none; }
+
+  @media (max-width: 1000px) {
+    body, body.is-collapsed { padding-right: 0; }
+    .drawer, body.is-collapsed .drawer { width: 336px; transform: translateX(102%); box-shadow: -20px 0 60px rgba(0, 0, 0, 0.8); }
+    .drawer.is-open { transform: none; }
+    .drawer.is-collapsed { width: 336px; }
+    .drawer.is-collapsed .drawer__head { flex-direction: row; padding: 18px 14px 12px; border-bottom: 1px solid var(--line); }
+    .drawer.is-collapsed .drawer__head h2 span,
+    .drawer.is-collapsed .drawer__search,
+    .drawer.is-collapsed .drawer__foot,
+    .drawer.is-collapsed .drawer__body { display: revert; }
+    .drawer.is-collapsed .mini { display: none; }
+    .drawer-toggle { display: inline-flex; }
+  }
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="topbar">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M7 4.6c0-.8.9-1.3 1.6-.9l10.2 6.4c.6.4.6 1.3 0 1.7L8.6 18.3c-.7.4-1.6-.1-1.6-.9z" fill="currentColor" stroke="none"/></svg>
+      </span>
+      局域网影院
+    </a>
+    <div class="topbar-actions">
+      <button class="ghost-btn" id="save-page" type="button">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M12 3.6l2.5 5.1 5.6.8-4 3.9 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4-3.9 5.6-.8z" fill="currentColor" stroke="none"/></svg>
+        收藏当前页
+        <span class="pill" style="margin-left:2px">⌥S</span>
+      </button>
+      <button class="ghost-btn drawer-toggle" id="drawer-toggle" type="button">收藏</button>
+    </div>
+  </header>
+
+  <div class="watch">
+    <div class="player">
+      <span class="player__tag"><span class="rec"></span>原文件直出 · 4.2 GB · 无需转码</span>
+      <button class="player__play" type="button" aria-label="播放">
+        <svg class="icon" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M8 5.6c0-.8.9-1.3 1.6-.9l9.2 5.8c.6.4.6 1.3 0 1.7L9.6 18c-.7.4-1.6-.1-1.6-.9z"/></svg>
+      </button>
+      <div class="player__bar">
+        <span>1:02:18</span>
+        <span class="player__progress"><i></i></span>
+        <span>2:46:02</span>
+      </div>
+    </div>
+
+    <h1>沙丘 2 <span class="pill pill--accent">1080P</span> <span class="pill">H.264 / AAC</span></h1>
+    <p class="meta">2024 · 科幻 · 2 小时 46 分 · 4.2 GB · 直接播放原文件</p>
+    <p class="desc">保罗·厄崔迪与弗雷曼人联手，向背叛他家族的阴谋者复仇。他把个人复仇与宇宙命运绑在一起，走上一条无法回头的路。</p>
+
+    <section class="links">
+      <p class="links__label">
+        <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M10 13.5a4 4 0 0 0 5.7 0l2.8-2.8a4 4 0 0 0-5.7-5.7L11.5 6.3"/><path d="M14 10.5a4 4 0 0 0-5.7 0l-2.8 2.8a4 4 0 0 0 5.7 5.7l1.3-1.3"/></svg>
+        片源与资料
+        <span class="tip">拖进右侧收藏栏</span>
+      </p>
+      <div class="link-chips">
+        <a class="link-chip" href="https://movie.douban.com" target="_blank" rel="noreferrer" draggable="true" data-title="豆瓣 · 沙丘 2" data-url="https://movie.douban.com/subject/35575567">
+          <span class="fav" style="--h:140">豆</span>豆瓣条目
+        </a>
+        <a class="link-chip" href="https://www.themoviedb.org" target="_blank" rel="noreferrer" draggable="true" data-title="TMDB · Dune Part Two" data-url="https://www.themoviedb.org/movie/693134">
+          <span class="fav" style="--h:200">T</span>TMDB 资料
+        </a>
+        <a class="link-chip" href="https://assrt.net" target="_blank" rel="noreferrer" draggable="true" data-title="字幕库" data-url="https://assrt.net/xml/sub/650/650123.xml">
+          <span class="fav" style="--h:22">字</span>字幕库
+        </a>
+        <a class="link-chip" href="https://letterboxd.com" target="_blank" rel="noreferrer" draggable="true" data-title="Letterboxd 影评" data-url="https://letterboxd.com/film/dune-part-two">
+          <span class="fav" style="--h:260">L</span>Letterboxd 影评
+        </a>
+      </div>
+    </section>
+
+    <section style="margin-top:24px">
+      <div class="sec-head" style="display:flex;align-items:baseline;gap:10px;margin-bottom:12px">
+        <h2 style="font-size:15px">接下来</h2>
+        <span class="pill">3 个</span>
+      </div>
+      <div class="upnext">
+        <a class="up" href="#"><span class="up__img" style="--h:212"></span><span><b>沙丘 1</b><span>2:35:11</span></span></a>
+        <a class="up" href="#"><span class="up__img" style="--h:96"></span><span><b>降临</b><span>1:56:00</span></span></a>
+        <a class="up" href="#"><span class="up__img" style="--h:34"></span><span><b>银翼杀手 2049</b><span>2:43:00</span></span></a>
+      </div>
+    </section>
+  </div>
+</main>
+
+<aside class="drawer" id="drawer" aria-label="收藏栏">
+  <div class="drop-hint">
+    <svg class="icon" viewBox="0 0 24 24"><path d="M12 4v12m0 0l-4.5-4.5M12 16l4.5-4.5M5 20h14"/></svg>
+    <span>松手收进收藏</span>
+    <span style="font-weight:400;opacity:.75">放到「收件箱」，稍后再分组</span>
+  </div>
+
+  <div class="drawer__head">
+    <h2>
+      <svg class="icon icon-star" viewBox="0 0 24 24"><path d="M12 3.6l2.5 5.1 5.6.8-4 3.9 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4-3.9 5.6-.8z" fill="currentColor" stroke="none"/></svg>
+      <span>收藏 <span class="pill" id="drawer-count">20</span></span>
+    </h2>
+    <span class="spacer"></span>
+    <button class="icon-btn" id="collapse" type="button" title="折叠收藏栏 ⌥B" aria-label="折叠收藏栏">
+      <svg class="icon" viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg>
+    </button>
+  </div>
+
+  <div class="mini" id="mini"></div>
+
+  <div class="drawer__search">
+    <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+    <input id="dq" type="search" placeholder="在收藏里找…" aria-label="搜索收藏">
+  </div>
+
+  <div class="drawer__body" id="dbody"></div>
+
+  <div class="drawer__foot">
+    <button class="ghost-btn" id="import" type="button" style="height:28px;font-size:11.5px;padding:0 10px">
+      <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg>
+      导入书签
+    </button>
+    <span class="spacer"></span>
+    <span>⌥B 收起</span>
+  </div>
+</aside>
+
+<script src="data.js"></script>
+<script src="proto.js"></script>
+<script>
+(function () {
+"use strict";
+const { BOOKMARKS, hostOf, hueOf, letterOf, ago } = window.DATA;
+const { $, esc, toast, mountSwitch } = window.P;
+
+mountSwitch("d-drawer.html");
+
+let items = BOOKMARKS.map((b) => ({ ...b }));
+let inbox = [
+  { id: "i1", title: "沙丘 2 · 原声带", url: "https://open.spotify.com/album/dune2", group: "收件箱", tags: [], opens: 0, last: 3 },
+];
+let q = "";
+
+const drawer = $("#drawer");
+const body = $("#dbody");
+const closed = new Set();
+
+function renderMini() {
+  $("#mini").innerHTML = items.slice(0, 7).map((b) =>
+    `<a class="fav" href="${b.url}" target="_blank" rel="noreferrer" style="--h:${hueOf(hostOf(b.url))}" title="${esc(b.title)}">${letterOf(b.title)}</a>`
+  ).join("") + `<button class="more" type="button">+${Math.max(items.length - 7, 0)}</button>`;
+}
+
+function rowHTML(b, inInbox = false) {
+  const hue = hueOf(hostOf(b.url));
+  return `<a class="ri" href="${b.url}" target="_blank" rel="noreferrer" data-id="${b.id}" draggable="true">
+    <span class="fav" style="--h:${hue}">${letterOf(b.title)}</span>
+    <span class="ri__t"><b>${esc(b.title)}</b><span>${hostOf(b.url)} · ${ago(b.last)}</span></span>
+    <button class="ri__x" type="button" data-x="${b.id}" aria-label="移除 ${esc(b.title)}" ${inInbox ? 'title="移出收件箱"' : ""}>
+      <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </a>`;
+}
+
+function render() {
+  const kw = q.trim().toLowerCase();
+  const match = (b) => !kw || (b.title + " " + b.url).toLowerCase().includes(kw);
+  const pool = items.filter(match);
+  const groups = [...new Set(pool.map((b) => b.group))];
+
+  let html = "";
+
+  const inboxShown = inbox.filter(match);
+  if (inboxShown.length) {
+    html += `<section class="inbox">
+      <div class="inbox__head">
+        <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M4 13l2.5-6.5A2 2 0 0 1 8.4 5h7.2a2 2 0 0 1 1.9 1.5L20 13v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 13h4l1 2h6l1-2h4"/></svg>
+        收件箱 <span class="n" style="margin-left:2px">${inboxShown.length}</span>
+        <span class="spacer"></span>
+        <button type="button" id="tidy">整理</button>
+      </div>
+      ${inboxShown.map((b) => rowHTML(b, true)).join("")}
+    </section>`;
+  }
+
+  html += groups.map((g) => {
+    const list = pool.filter((b) => b.group === g);
+    const isClosed = closed.has(g);
+    return `<section class="rgroup ${isClosed ? "is-closed" : ""}" data-group="${g}">
+      <button class="rgroup__head" type="button">
+        <svg class="icon chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+        ${g}<span class="n">${list.length}</span>
+      </button>
+      <div class="rgroup__list">${list.map((b) => rowHTML(b)).join("")}</div>
+    </section>`;
+  }).join("");
+
+  if (!pool.length && !inboxShown.length) {
+    html = `<div class="state" style="padding:40px 12px">
+      <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <h3>没找到</h3><p>试试别的词，或者把链接直接拖进来。</p>
+    </div>`;
+  }
+
+  body.innerHTML = html;
+  $("#drawer-count").textContent = items.length + inbox.length;
+  renderMini();
+}
+
+/* 分组折叠 */
+body.addEventListener("click", (e) => {
+  const head = e.target.closest(".rgroup__head");
+  if (head) {
+    const sec = head.parentElement;
+    const g = sec.dataset.group;
+    closed.has(g) ? closed.delete(g) : closed.add(g);
+    sec.classList.toggle("is-closed");
+    return;
+  }
+  const x = e.target.closest("[data-x]");
+  if (x) {
+    e.preventDefault();
+    const id = x.dataset.x;
+    const fromInbox = inbox.some((b) => b.id === id);
+    const arr = fromInbox ? inbox : items;
+    const idx = arr.findIndex((b) => b.id === id);
+    const [gone] = arr.splice(idx, 1);
+    render();
+    toast(`${fromInbox ? "移出收件箱" : "已取消收藏"} <b>${esc(gone.title)}</b>`);
+    return;
+  }
+  const tidy = e.target.closest("#tidy");
+  if (tidy) {
+    const moved = inbox.splice(0, inbox.length);
+    moved.forEach((b) => { b.group = "影音"; items.unshift(b); });
+    render();
+    toast(`收件箱清空，${moved.length} 个已归到「影音」`);
+  }
+});
+
+$("#dq").addEventListener("input", (e) => { q = e.target.value; render(); });
+
+/* 折叠 */
+function toggleCollapse() {
+  const c = drawer.classList.toggle("is-collapsed");
+  document.body.classList.toggle("is-collapsed", c);
+}
+$("#collapse").addEventListener("click", toggleCollapse);
+
+/* 拖链接进侧栏 */
+let dragging = null;
+document.addEventListener("dragstart", (e) => {
+  const chip = e.target.closest(".link-chip");
+  if (!chip) return;
+  dragging = { title: chip.dataset.title, url: chip.dataset.url };
+  chip.classList.add("is-dragging");
+  document.body.classList.add("is-dragging");
+  e.dataTransfer.effectAllowed = "copy";
+  e.dataTransfer.setData("text/plain", chip.dataset.url);
+});
+document.addEventListener("dragend", () => {
+  document.body.classList.remove("is-dragging");
+  document.querySelectorAll(".is-dragging").forEach((el) => el.classList.remove("is-dragging"));
+  dragging = null;
+});
+drawer.addEventListener("dragover", (e) => {
+  if (dragging) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }
+});
+drawer.addEventListener("drop", (e) => {
+  if (!dragging) return;
+  e.preventDefault();
+  const url = dragging.url;
+  if (items.some((b) => b.url === url) || inbox.some((b) => b.url === url)) {
+    toast(`<b>${esc(dragging.title)}</b> 已经在收藏里了`);
+    return;
+  }
+  const b = { id: "d" + Date.now(), title: dragging.title, url, group: "收件箱", tags: ["拖入"], opens: 0, last: 0 };
+  inbox.unshift(b);
+  render();
+  const el = body.querySelector(`[data-id="${b.id}"]`);
+  el?.classList.add("flash");
+  toast(`已收进 <b>收件箱</b>：${esc(b.title)}`);
+});
+
+/* 收藏当前页 / 导入 */
+$("#save-page").addEventListener("click", () => {
+  const b = { id: "p" + Date.now(), title: "局域网影院 · 沙丘 2", url: "https://127.0.0.1:8080/watch/xxx", group: "收件箱", tags: ["当前页"], opens: 0, last: 0 };
+  inbox.unshift(b);
+  render();
+  body.querySelector(`[data-id="${b.id}"]`)?.classList.add("flash");
+  toast("收藏当前页 → <b>收件箱</b>");
+});
+$("#import").addEventListener("click", () => toast("拖入 Chrome / Edge 导出的 bookmarks.html，自动按文件夹分组", false));
+$("#drawer-toggle").addEventListener("click", () => drawer.classList.toggle("is-open"));
+
+document.addEventListener("keydown", (e) => {
+  if (e.altKey && e.key.toLowerCase() === "s") { e.preventDefault(); $("#save-page").click(); }
+  if (e.altKey && e.key.toLowerCase() === "b") { e.preventDefault(); toggleCollapse(); }
+});
+
+render();
+})();
+</script>
+</body>
+</html>

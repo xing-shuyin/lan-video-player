@@ -10,7 +10,7 @@ export const DEFAULT_MEDIA_DIR = path.join(PROJECT_ROOT, 'media');
 
 /** @typedef {{ name: string, path: string }} Root */
 /** @typedef {{ cert: string, key: string, port: number }} HttpsConfig */
-/** @typedef {{ port: number, host: string, roots: Root[], usingDefaultMedia: boolean, dataDir: string, cacheDir: string, vaultDir: string, thumbWidth: number, probeConcurrency: number, thumbConcurrency: number, rescanMinutes: number, watchFs: boolean, maxUploadMB: number, trashDays: number, https: HttpsConfig|null, configPath: string|null }} Config */
+/** @typedef {{ port: number, host: string, roots: Root[], usingDefaultMedia: boolean, dataDir: string, cacheDir: string, vaultDir: string, thumbWidth: number, probeConcurrency: number, thumbConcurrency: number, rescanMinutes: number, watchFs: boolean, maxUploadMB: number, trashDays: number, renditionGB: number, https: HttpsConfig|null, configPath: string|null }} Config */
 
 const DEFAULTS = {
   port: 8080,
@@ -26,6 +26,8 @@ const DEFAULTS = {
   watchFs: true,
   maxUploadMB: 8192,
   trashDays: 30,
+  // 转码结果缓存上限（GB，0 = 不限）。超出按「最久没播」回收
+  renditionGB: 20,
   httpsPort: 8443,
 };
 
@@ -135,6 +137,7 @@ export async function loadConfig(argv = process.argv.slice(2)) {
     watchFs: fileCfg.watchFs !== false,
     maxUploadMB: toPosInt(fileCfg.maxUploadMB, DEFAULTS.maxUploadMB),
     trashDays: toPosInt(fileCfg.trashDays, DEFAULTS.trashDays),
+    renditionGB: toCount(fileCfg.renditionGB, DEFAULTS.renditionGB),
     https,
     configPath: found ? configPath : null,
   };
@@ -147,6 +150,16 @@ export async function loadConfig(argv = process.argv.slice(2)) {
 function toPosInt(value, fallback) {
   const n = Number(value);
   return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+/**
+ * 允许 0（= 不限）的整数配置
+ * @param {number|undefined} value
+ * @param {number} fallback
+ */
+function toCount(value, fallback) {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 0 ? n : fallback;
 }
 
 /**

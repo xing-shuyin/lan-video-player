@@ -18,5 +18,6 @@
   "watchFs": true,
   "maxUploadMB": 8192,
   "trashDays": 30,
-  "vaultDir": ".vault"
+  "vaultDir": ".vault",
+  "renditionGB": 20
 }

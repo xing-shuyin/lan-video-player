@@ -2,7 +2,7 @@
 //
 // 面板只跟服务端说话，不做任何媒体处理：
 // 加一段 = 存一条 (itemId, start, end)；播放 = 打开 /watch/<clipId>。
-import { esc, fmtTime, getJSON, store } from './common.js';
+import { esc, fmtTime, getJSON, store, apiFetch } from './common.js';
 
 /**
  * @typedef {object} ClipSegmentView
@@ -41,7 +41,7 @@ async function send(url, body, method = 'POST') {
   const init = body === undefined
     ? { method }
     : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-  const res = await fetch(url, init);
+  const res = await apiFetch(url, init);
   /** @type {any} */
   let data = null;
   try {
