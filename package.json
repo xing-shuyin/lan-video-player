@@ -14,7 +14,9 @@
     "samples": "node scripts/make-samples.mjs",
     "vendor:hls": "node scripts/vendor-hls.mjs",
     "test": "node --test",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "smoke": "node scripts/smoke.mjs",
+    "verify": "npm run typecheck && npm test && npm run smoke"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

@@ -1087,6 +1087,8 @@ const EXPORT_FILES = /** @type {const} */ ({
  * @param {http.ServerResponse} res
  */
 async function apiExport(req, res) {
+  // 进度与剪辑是去抖写入的：导出前先把内存里的改动落盘，否则会导出一份旧数据
+  await Promise.all([progress.flush(), clips.flush()]);
   /** @type {Record<string, unknown>} */
   const bundle = { _v: 1, app: 'lan-video-player', exportedAt: new Date().toISOString() };
   for (const [key, file] of Object.entries(EXPORT_FILES)) {
