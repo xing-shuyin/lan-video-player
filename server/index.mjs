@@ -1281,6 +1281,8 @@ async function apiTranscode(req, res) {
   const body = await readJson(req, 8 * 1024);
   const item = library.get(typeof body?.id === 'string' ? body.id : '');
   if (!item) return json(res, 404, { ok: false, error: '视频不存在' });
+  // 保险箱的转码会话也不能对访客开放，否则等于绕过媒体鉴权
+  if (item.source === 'vault' && !auth.verify(req)) return json(res, 404, { ok: false, error: '视频不存在' });
   if (!transcoder.available) return json(res, 503, { ok: false, error: transcoder.note });
 
   try {

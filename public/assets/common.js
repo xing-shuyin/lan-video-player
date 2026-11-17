@@ -155,7 +155,6 @@ export async function getJSON(url) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const res = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' });
-      if (res.status === 401) window.dispatchEvent(new CustomEvent('auth:required'));
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
       return await res.json();
     } catch (err) {
