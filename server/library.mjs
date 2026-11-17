@@ -5,6 +5,7 @@ import { watch } from 'node:fs';
 import { sha1, Pool } from './util.mjs';
 import { probe } from './ffmpeg.mjs';
 import { parseEntry } from './title.mjs';
+import { findArtwork, readNfo, mergeNfo } from './artwork.mjs';
 import { inferLanguage, SUB_EXTS, languageLabel } from './subtitles.mjs';
 import { TEXT_SUB_CODECS } from './ffmpeg.mjs';
 import { playbackHint } from './thumbs.mjs';
@@ -68,6 +69,7 @@ const STREAMS_VERSION = 1;
  * @property {import('./ffmpeg.mjs').StreamInfo[]} subStreams 内嵌字幕轨（含位图字幕，仅用于提示）
  * @property {'ok'|'maybe'|'no'} playback
  * @property {'library'|'vault'|'clip'} source 来自扫描目录、保险箱还是剪辑
+ * @property {string|null} artwork 本地海报绝对路径（无则 null）
  * @property {SubFile[]} subs
  */
 
@@ -347,7 +349,8 @@ export class Library {
     }
 
     const base = entry.name.replace(/\.[^.]+$/, '');
-    const parsed = parseEntry([...entry.relParts.slice(0, -1), entry.name]);
+    const parsed = mergeNfo(parseEntry([...entry.relParts.slice(0, -1), entry.name]), await readNfo(entry.absPath));
+    const artwork = await findArtwork(entry.absPath);
     const subCandidates = collectSubs(entry.absPath, entry.name);
 
     /** @type {Map<string, number>} */
@@ -410,6 +413,7 @@ export class Library {
       acodec: meta.acodec,
       playback: playbackHint(entry.ext, meta.vcodec, meta.acodec),
       source: entry.source ?? 'library',
+      artwork,
       audioStreams: meta.streams?.audio ?? [],
       subStreams: meta.streams?.subs ?? [],
       subs,

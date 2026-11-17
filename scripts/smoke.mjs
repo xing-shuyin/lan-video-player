@@ -116,6 +116,12 @@ async function main() {
     await run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=15:duration=6', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=6', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', path.join(media, 'Smoke.A.2020.mp4')]);
     await run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=15:duration=6', '-f', 'lavfi', '-i', 'sine=frequency=660:duration=6', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', path.join(media, 'Smoke.B.2020.mp4')]);
     await fsp.writeFile(path.join(media, 'Smoke.A.2020.chs.srt'), '1\n00:00:01,000 --> 00:00:03,000\n冒烟字幕\n');
+    // 本地海报 + NFO：验证「不联网也能有像样的封面与片名」
+    await run('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=320x180', '-frames:v', '1', path.join(media, 'Smoke.A.2020-poster.jpg')]);
+    await fsp.writeFile(
+      path.join(media, 'Smoke.A.2020.nfo'),
+      '<?xml version="1.0" encoding="utf-8"?>\n<movie><title>NFO 里的片名</title><year>2021</year></movie>\n',
+    );
   } else {
     console.log('（没有 ffmpeg：跳过媒体相关断言）');
   }
@@ -141,10 +147,18 @@ async function main() {
     }
     if (ffmpegOk) check('媒体库扫到了 2 个视频', items.length === 2, `实际 ${items.length}`);
 
-    const a = items.find((i) => i.title.startsWith('Smoke A'));
+    const a = items.find((i) => i.name === 'Smoke.A.2020.mp4');
     if (!a) throw new Error('找不到测试视频 Smoke A');
     check('条目带 native 兼容性判定', typeof a.native?.container === 'boolean');
     check('外挂字幕被自动配对', (a.subs ?? []).some((s) => s.kind === 'sidecar'), JSON.stringify(a.subs));
+
+    if (ffmpegOk) {
+      check('NFO 的片名/年份覆盖文件名推断', a.title === 'NFO 里的片名' && a.year === 2021, `${a.title} / ${a.year}`);
+      const poster = await fsp.readFile(path.join(media, 'Smoke.A.2020-poster.jpg'));
+      const thumbRes = await fetch(`${base}/thumb/${a.id}`);
+      const thumbBody = Buffer.from(await thumbRes.arrayBuffer());
+      check('本地海报原样当封面', thumbRes.ok && thumbBody.equals(poster), `${thumbBody.length} vs ${poster.length}`);
+    }
 
     const detail = await json(base, `/api/item/${a.id}`);
     check('GET /api/item/:id 返回条目', detail.status === 200 && detail.data?.item?.id === a.id);

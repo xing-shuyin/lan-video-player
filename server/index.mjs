@@ -1557,6 +1557,23 @@ async function serveThumb(req, res, id) {
   const item = resolveItem(id);
   if (!item) return sendStatus(res, 404, '视频不存在');
   if (item.source === 'vault' && !auth.verify(req)) return sendStatus(res, 403, '保险箱内容需要管理权限');
+
+  // 本地海报（poster.jpg / Movie-poster.jpg）优先：没有 ffmpeg 也能有像样的封面
+  if (item.artwork) {
+    const exists = await fsp
+      .stat(item.artwork)
+      .then((s) => s.isFile() && s.size > 0)
+      .catch(() => false);
+    if (exists) {
+      const ext = path.extname(item.artwork).toLowerCase();
+      const type = ext === '.tbn' ? 'image/jpeg' : mimeFor(ext);
+      await serveFile(req, res, item.artwork, type.startsWith('image/') ? type : 'image/jpeg', {
+        cacheControl: 'public, max-age=604800',
+      });
+      return;
+    }
+  }
+
   if (!thumbs.enabled) return sendStatus(res, 404, '缩略图不可用');
   try {
     // 剪辑的封面 = 第一段里的一帧

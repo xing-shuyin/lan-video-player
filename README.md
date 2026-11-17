@@ -7,7 +7,7 @@
 - **转码兜底**：H.265、AVI/RMVB/WMV、AC3/DTS 这些浏览器解不了的，实时转成 HLS 边转边播；优先用显卡硬件编码（NVENC / AMF / QSV）
 - **观看档案**：一部电视、一部手机各自记住「我在看什么」，进度互不污染；不要求登录
 - **剧集折叠**：按片名 + 年份聚成剧卡，进 `/series/:key` 看季/集；播完自动接同剧下一集（跨文件夹、跨季）
-- **海报墙**：首次访问时用 ffmpeg 抽帧生成封面，之后走缓存
+- **海报墙**：目录里有海报就用它（`poster.jpg` / `folder.jpg` / `片名-poster.jpg`），没有就用 ffmpeg 抽帧生成封面；`.nfo` 里的片名/年份/季集也会覆盖文件名推断（Kodi / Jellyfin / Emby 风格）
 - **字幕**：自动配对同名字幕（SRT / ASS / SSA / VTT），也可以直接在播放页上传本地字幕；**MKV 里的内嵌文本字幕会自动出现在菜单里**；延迟、字号、选择都按片记住
 - **多音轨**：容器里有多条音轨（国语/粤语/日语/导评）时可在画质菜单里切换，切轨自动走转码
 - **手机手感**：双击左右快退/快进、纵向滑音量/亮度、长按 2×，锁屏和耳机都能控制
@@ -199,6 +199,28 @@ npm start           # 样例写在 media/ 里，直接启动即可
 | `⌘K` / `Ctrl+K` | 打开收藏面板（收藏页里是聚焦搜索框） |
 | `/` | 聚焦搜索框（媒体库 / 收藏页） |
 | `Esc` | 关闭面板 / 清空搜索 |
+
+### 海报与 NFO（可选）
+
+不需要联网，也不需要任何配置：把下面这些文件放在视频旁边就会自动用上。
+
+```
+Movies/
+  poster.jpg                     ← 文件夹级封面（所有子项共用）
+  Movie.2020.mkv
+  Movie.2020-poster.jpg          ← 同名海报优先于文件夹级
+  Movie.2020.nfo                 ← <title> / <year>
+TV/
+  Demo Show/
+    poster.jpg
+    Season 1/
+      S01E01.mkv
+      S01E01.nfo                 ← <title> <showtitle> <season> <episode> <year>
+```
+
+- 支持 `.jpg` `.jpeg` `.png` `.webp` `.tbn`；文件夹级认 `poster` / `folder` / `cover` / `fanart`
+- NFO 里 `showtitle` 优先当剧名，单集 `title` 只在文件名推断不出季集时才当片名
+- 都没有就还是原来的做法：用 ffmpeg 抽一帧当封面
 
 ### 字幕
 
@@ -440,6 +462,7 @@ server/
   title.mjs       从文件名解析片名 / 年份 / 季集
   stream.mjs      Range 请求（206/416/HEAD/If-Range）
   thumbs.mjs      封面帧与预览帧（ffmpeg，带并发池与去重）
+  artwork.mjs     本地海报与 NFO 解析（不联网）
   subtitles.mjs   编码嗅探、SRT→VTT、ASS→VTT、时间轴偏移
   transcode.mjs   转码兜底：编码器探测、HLS 会话、ffmpeg 进程管理
   mp4parse.mjs    MP4 sample table 解析（样本偏移 / DTS / 关键帧）

@@ -349,6 +349,7 @@ export class Clips {
       acodec: layout?.audio ? 'aac' : '',
       playback: 'ok',
       source: 'clip',
+      artwork: null,
       subs: this.#clipSubs(clip),
     }));
   }
