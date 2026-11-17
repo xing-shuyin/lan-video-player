@@ -12,6 +12,7 @@ export {};
 /**
  * @typedef {object} Sub
  * @property {number} i 序号，用于 /api/subs/:id/:i
+ * @property {string} key 稳定标识（side:… / local:…），用于记住选择
  * @property {string} label 例如「简体中文」
  * @property {string} lang 语言代码
  */
@@ -39,6 +40,33 @@ export {};
  * @property {{ container: boolean, video: boolean, audio: boolean }} [native]
  * @property {'library'|'vault'|'clip'} [source]
  * @property {Sub[]} [subs]
+ */
+
+/**
+ * @typedef {object} Bookmark
+ * @property {string} id
+ * @property {string} url
+ * @property {string} title
+ * @property {string} group
+ * @property {string[]} tags
+ * @property {string} note
+ * @property {string} icon 网页声明的图标地址，空字符串表示没抓到
+ * @property {number} opens
+ * @property {number} createdAt
+ * @property {number} lastOpenedAt 0 表示还没打开过
+ */
+
+/**
+ * @typedef {object} BookmarkGroup
+ * @property {string} name
+ * @property {number} count
+ */
+
+/**
+ * @typedef {object} BookmarkList
+ * @property {Bookmark[]} items
+ * @property {BookmarkGroup[]} groups
+ * @property {number} count
  */
 
 /**

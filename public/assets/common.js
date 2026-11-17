@@ -26,6 +26,9 @@ const ICONS = /** @type {Record<string, string>} */ ({
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   alert: '<path d="M12 4.5l8.6 15H3.4z"/><path d="M12 9.6v4.2M12 16.6v.1"/>',
   replay: '<path d="M4 11a8 8 0 1 1 2.4 6.3"/><path d="M4 4.5V11h6.2"/>',
+  backward: '<path d="M4 11a8 8 0 1 1 2.4 6.3"/><path d="M4 4.5V11h6.2"/>',
+  forward: '<path d="M20 11a8 8 0 1 0-2.4 6.3"/><path d="M20 4.5V11h-6.2"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/>',
   download: '<path d="M12 4v10.5"/><path d="M7.6 10.4L12 14.8l4.4-4.4"/><path d="M4.5 19.5h15"/>',
   keyboard: '<rect x="2.5" y="6.5" width="19" height="11" rx="2.5"/><path d="M7 10h.01M11 10h.01M15 10h.01M17 10h.01M7 14h10"/>',
   grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>',
@@ -40,6 +43,12 @@ const ICONS = /** @type {Record<string, string>} */ ({
   repeat: '<path d="M17 3.5l3.5 3.5-3.5 3.5"/><path d="M3.5 12.5v-2A3.5 3.5 0 0 1 7 7h13.5"/><path d="M7 20.5L3.5 17 7 13.5"/><path d="M20.5 11.5v2A3.5 3.5 0 0 1 17 17H3.5"/>',
   'repeat-one': '<path d="M17 3.5l3.5 3.5-3.5 3.5"/><path d="M3.5 12.5v-2A3.5 3.5 0 0 1 7 7h13.5"/><path d="M7 20.5L3.5 17 7 13.5"/><path d="M20.5 11.5v2A3.5 3.5 0 0 1 17 17H3.5"/><path d="M10.4 10.6l1.5-1v5"/>',
   shuffle: '<path d="M16 3.5h4.5V8"/><path d="M3.5 20.5L20.5 3.5"/><path d="M20.5 16v4.5H16"/><path d="M14.5 14.5l6 6"/><path d="M3.5 3.5l5.5 5.5"/>',
+  star: '<path d="M12 3.6l2.5 5.1 5.6.8-4 3.9 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4-3.9 5.6-.8z" fill="currentColor" stroke="none"/>',
+  'star-outline': '<path d="M12 3.6l2.5 5.1 5.6.8-4 3.9 1 5.6-5.1-2.7-5.1 2.7 1-5.6-4-3.9 5.6-.8z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  external: '<path d="M8 16L16 8M9 8h7v7"/>',
+  upload: '<path d="M12 16V4.5m0 0L7.5 9M12 4.5L16.5 9"/><path d="M4.5 20h15"/>',
+  grip: '<circle cx="9" cy="6.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="6.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="9" cy="17.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="17.5" r="1.4" fill="currentColor" stroke="none"/>',
 });
 
 /**
@@ -211,6 +220,30 @@ export function naturalCompare(a, b) {
   }
   return pa.length - pb.length;
 }
+
+/**
+ * 轻提示。html 由调用方负责转义（要放片名/网址时先 esc()）
+ * @param {string} html
+ * @param {boolean} [ok]
+ */
+export function toast(html, ok = true) {
+  /** @type {HTMLElement|null} */
+  let el = document.querySelector('.toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'toast toast--global';
+    el.setAttribute('role', 'status');
+    document.body.append(el);
+  }
+  el.innerHTML = `${ok ? '<span class="toast-dot"></span>' : '<span class="toast-dot toast-dot--warn"></span>'}<span>${html}</span>`;
+  el.classList.add('is-on');
+  const node = el;
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => node.classList.remove('is-on'), 2400);
+}
+
+/** @type {number|undefined} */
+let toastTimer;
 
 /** 本地存储读写（隐私模式下可能抛异常） */
 export const store = {

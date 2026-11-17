@@ -24,6 +24,12 @@
     <div class="menu-anchor titlebar-more">
       <button class="back-btn" id="moreBtn" type="button" title="更多操作" data-icon="more" aria-label="更多操作"></button>
       <div class="menu" id="moreMenu" role="menu" hidden>
+        <button class="menu-item" id="downloadBtn" type="button" role="menuitem" data-icon="download"><span>下载 / 导出</span></button>
+        <button class="menu-item" id="shotBtn" type="button" role="menuitem" data-icon="film"><span>保存当前帧</span></button>
+        <button class="menu-item" id="copyBtn" type="button" role="menuitem" data-icon="external"><span>复制链接</span></button>
+        <div class="menu-sep"></div>
+        <button class="menu-item" id="watchedBtn" type="button" role="menuitem" data-icon="check"><span>标记为已看</span></button>
+        <div class="menu-sep"></div>
         <button class="menu-item" id="renameBtn" type="button" role="menuitem" data-icon="pencil"><span>重命名</span></button>
         <button class="menu-item menu-item--danger" id="deleteBtn" type="button" role="menuitem" data-icon="trash"><span>删除</span></button>
       </div>
@@ -145,6 +151,18 @@
       </div>
     </form>
   </dialog>
+
+  <dialog class="sheet sheet--wide" id="helpSheet">
+    <div class="sheet-form">
+      <h3>键盘快捷键</h3>
+      <div class="help-grid" id="helpGrid"></div>
+      <div class="sheet-actions">
+        <button class="btn btn--primary" id="helpClose" type="button">知道了</button>
+      </div>
+    </div>
+  </dialog>
+
+  <input id="subFile" type="file" accept=".srt,.ass,.ssa,.vtt" hidden>
 
   <div class="player-loading" id="loading"><span class="spinner"></span><span id="loadingText">正在读取视频信息…</span></div>
 </div>

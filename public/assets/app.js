@@ -6,6 +6,7 @@ import {
   icon, esc, fmtTime, fmtSize, fmtRemain, epLabel, resolutionLabel,
   getJSON, postJSON, naturalCompare, store,
 } from './common.js';
+import { mountBookmarksBar } from './bookmarks-bar.js';
 
 /**
  * @param {string} id
@@ -16,6 +17,7 @@ const el = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 const els = {
   q: /** @type {HTMLInputElement} */ (el('q')),
   sort: /** @type {HTMLSelectElement} */ (el('sort')),
+  watchFilter: /** @type {HTMLSelectElement} */ (el('watchFilter')),
   grid: el('grid'),
   empty: el('empty'),
   chips: el('chips'),
@@ -40,6 +42,8 @@ const state = {
   query: '',
   /** @type {'path'|'recent'|'name'|'duration'|'size'} */
   sort: 'path',
+  /** @type {'all'|'unwatched'|'watching'|'watched'} */
+  filter: 'all',
   root: 'all',
   /** @type {number|undefined} */
   pollTimer: undefined,
@@ -50,6 +54,7 @@ const state = {
 };
 
 void main();
+void mountBookmarksBar();
 
 async function main() {
   const savedSort = store.get('sort', 'path');
@@ -57,6 +62,12 @@ async function main() {
     state.sort = /** @type {any} */ (savedSort);
   }
   els.sort.value = state.sort;
+
+  const savedFilter = store.get('watchFilter', 'all');
+  if (['all', 'unwatched', 'watching', 'watched'].includes(String(savedFilter))) {
+    state.filter = /** @type {any} */ (savedFilter);
+  }
+  els.watchFilter.value = state.filter;
 
   els.q.addEventListener('input', debounce(() => {
     state.query = els.q.value.trim();
@@ -66,6 +77,12 @@ async function main() {
   els.sort.addEventListener('change', () => {
     state.sort = /** @type {any} */ (els.sort.value);
     store.set('sort', state.sort);
+    renderGrid();
+  });
+
+  els.watchFilter.addEventListener('change', () => {
+    state.filter = /** @type {any} */ (els.watchFilter.value);
+    store.set('watchFilter', state.filter);
     renderGrid();
   });
 
@@ -244,11 +261,20 @@ function renderGrid() {
   attachImageStates(els.grid);
 }
 
+/** @param {Item} item @returns {'unwatched'|'watching'|'watched'} */
+function watchState(item) {
+  const p = item.progress;
+  if (!p || !(p.duration > 0)) return 'unwatched';
+  if (p.finished) return 'watched';
+  return p.position > 10 ? 'watching' : 'unwatched';
+}
+
 /** @returns {Item[]} */
 function visibleItems() {
   const tokens = state.query.toLowerCase().split(/\s+/).filter(Boolean);
   let list = state.items;
   if (state.root !== 'all') list = list.filter((i) => i.root === state.root);
+  if (state.filter !== 'all') list = list.filter((i) => watchState(i) === state.filter);
   if (tokens.length) {
     list = list.filter((item) => {
       const hay = `${item.title} ${item.rel ?? ''} ${item.name ?? ''}`.toLowerCase();

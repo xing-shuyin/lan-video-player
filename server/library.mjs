@@ -32,6 +32,8 @@ const SKIP_DIRS = new Set([
  * @property {string} label
  * @property {string} lang
  * @property {string} ext
+ * @property {string} key 稳定标识（目录外挂 vs 用户上传）
+ * @property {'sidecar'|'local'|'embedded'} source
  */
 
 /**
@@ -71,6 +73,8 @@ export class Library {
   #probeConcurrency;
   /** @type {() => Array<{id: string, absPath: string, name: string, ext: string, size: number, mtime: number}>} */
   #vaultProvider;
+  /** @type {(itemId: string) => Array<{absPath: string, label: string, lang: string, ext: string, key: string, source: 'local'}>} */
+  #localSubsProvider;
 
   /** @type {MediaItem[]} */
   items = [];
@@ -86,7 +90,7 @@ export class Library {
   #running = null;
 
   /**
-   * @param {{ roots: Array<{name:string,path:string}>, dataDir: string, probeConcurrency?: number, vaultProvider?: () => Array<{id: string, absPath: string, name: string, ext: string, size: number, mtime: number}> }} config
+   * @param {{ roots: Array<{name:string,path:string}>, dataDir: string, probeConcurrency?: number, vaultProvider?: () => Array<{id: string, absPath: string, name: string, ext: string, size: number, mtime: number}>, localSubsProvider?: (itemId: string) => Array<{absPath: string, label: string, lang: string, ext: string, key: string, source: 'local'}> }} config
    */
   constructor(config) {
     this.#roots = config.roots;
@@ -94,6 +98,7 @@ export class Library {
     this.#probeConcurrency = config.probeConcurrency ?? 4;
     // 保险箱里的视频也算媒体库的一部分：导入完就能在首页看到、能直接播
     this.#vaultProvider = config.vaultProvider ?? (() => []);
+    this.#localSubsProvider = config.localSubsProvider ?? (() => []);
   }
 
   /** @param {string} id */
@@ -287,6 +292,7 @@ export class Library {
 
     /** @type {Map<string, number>} */
     const labelCount = new Map();
+    /** @type {SubFile[]} */
     const subs = subCandidates.map((abs) => {
       const subBase = path.basename(abs).replace(/\.[^.]+$/, '');
       const { label, lang } = inferLanguage(subBase, base);
@@ -297,8 +303,13 @@ export class Library {
         label: n > 1 ? `${label} ${n}` : label,
         lang,
         ext: path.extname(abs).toLowerCase(),
+        key: `side:${sha1(abs).slice(0, 12)}`,
+        source: /** @type {'sidecar'} */ ('sidecar'),
       };
     });
+
+    // 用户手动挂的字幕永远排在外挂字幕后面：下标会变，但前端记住的是 key
+    for (const local of this.#localSubsProvider(id)) subs.push(local);
 
     return {
       id,

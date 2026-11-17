@@ -87,15 +87,17 @@ export class Thumbnails {
   }
 
   /**
-   * 指定时间点的预览帧（宽 320），按整秒缓存
+   * 指定时间点的预览帧，按整秒 + 宽度缓存
    * @param {ThumbSource} item
    * @param {number} second
+   * @param {number} [width]
    * @returns {Promise<string>}
    */
-  async preview(item, second) {
+  async preview(item, second, width = 320) {
     const t = Math.max(0, Math.round(second));
-    const out = path.join(this.#cacheDir, 'previews', `${item.id}-${t}.jpg`);
-    return this.#ensure(out, () => this.#grab(item.absPath, t, 320, out));
+    const w = Math.max(320, Math.min(3840, Math.round(width) || 320));
+    const out = path.join(this.#cacheDir, 'previews', `${item.id}-${t}-${w}.jpg`);
+    return this.#ensure(out, () => this.#grab(item.absPath, t, w, out));
   }
 
   /**

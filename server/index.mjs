@@ -12,7 +12,7 @@ import { ProgressStore } from './progress.mjs';
 import { Thumbnails } from './thumbs.mjs';
 import { serveFile, sendStatus } from './stream.mjs';
 import { toVttText, shiftVtt } from './subtitles.mjs';
-import { json, readJson, mimeFor } from './util.mjs';
+import { json, readJson, readBody, mimeFor } from './util.mjs';
 import { hasBinary } from './ffmpeg.mjs';
 import { Transcoder } from './transcode.mjs';
 import { Clips, PendingError } from './clips.mjs';
@@ -20,6 +20,8 @@ import { ClipEncoder } from './clipencode.mjs';
 import { serveVirtual } from './virtualfile.mjs';
 import { Vault } from './vault.mjs';
 import { listDrives, readDir } from './fsbrowse.mjs';
+import { Bookmarks, BookmarkError } from './bookmarks.mjs';
+import { LocalSubs } from './localsubs.mjs';
 
 const PUBLIC_DIR = path.join(PROJECT_ROOT, 'public');
 
@@ -47,7 +49,13 @@ await vault.init();
 console.log(`[vault] 保险箱目录 ${config.vaultDir}（已加隐藏属性）`);
 
 // 保险箱里的视频也是媒体库的一部分：导入完就能在首页看到、直接播
-const library = new Library({ ...config, vaultProvider: () => vault.mediaItems() });
+const localsubs = new LocalSubs({ dataDir: config.dataDir, cacheDir: config.cacheDir });
+await localsubs.load();
+const library = new Library({
+  ...config,
+  vaultProvider: () => vault.mediaItems(),
+  localSubsProvider: (itemId) => localsubs.listFor(itemId),
+});
 const progress = new ProgressStore(config.dataDir);
 const thumbs = new Thumbnails(config.cacheDir, {
   width: config.thumbWidth,
@@ -78,6 +86,10 @@ function scheduleRescan() {
   rescanTimer.unref?.();
 }
 
+
+const bookmarks = new Bookmarks({ dataDir: config.dataDir, cacheDir: config.cacheDir });
+await bookmarks.load();
+console.log(`[bookmarks] 收藏 ${bookmarks.list().length} 条`);
 
 await progress.load();
 await clips.load();
@@ -113,7 +125,7 @@ async function handle(req, res) {
   const pathname = safeDecode(url.pathname);
   const method = req.method ?? 'GET';
 
-  if (method !== 'GET' && method !== 'HEAD' && method !== 'POST' && method !== 'DELETE') {
+  if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     return sendStatus(res, 405, '方法不允许');
   }
 
@@ -128,6 +140,28 @@ async function handle(req, res) {
     progress.remove(pathname.slice('/api/progress/'.length));
     return json(res, 200, { ok: true });
   }
+  if (pathname === '/api/bookmarks') {
+    if (method === 'GET') return json(res, 200, { ok: true, ...bookmarks.snapshot() });
+    if (method === 'POST') return apiBookmarkAdd(req, res);
+  }
+  if (pathname === '/api/bookmarks/reorder' && method === 'POST') return apiBookmarkReorder(req, res);
+  if (pathname === '/api/bookmarks/import' && method === 'POST') return apiBookmarkImport(req, res);
+  if (pathname === '/api/bookmarks/preview' && method === 'POST') return apiBookmarkPreview(req, res);
+  if (pathname.startsWith('/api/bookmarks/')) {
+    const rest = pathname.slice('/api/bookmarks/'.length);
+    const slash = rest.indexOf('/');
+    const id = safeDecode(slash > 0 ? rest.slice(0, slash) : rest);
+    const action = slash > 0 ? rest.slice(slash + 1) : '';
+    if (action === 'touch' && method === 'POST') return apiBookmarkTouch(res, id);
+    if (action) return sendStatus(res, 404, '未找到');
+    if (method === 'PATCH') return apiBookmarkUpdate(req, res, id);
+    if (method === 'DELETE') return apiBookmarkDelete(res, id);
+    if (method === 'GET') {
+      const item = bookmarks.get(id);
+      return item ? json(res, 200, { ok: true, item }) : json(res, 404, { ok: false, error: '收藏不存在' });
+    }
+  }
+  if (pathname === '/api/favicon') return apiFavicon(req, res, url);
   if (pathname.startsWith('/api/item/')) {
     const rest = pathname.slice('/api/item/'.length);
     const slash = rest.indexOf('/');
@@ -139,6 +173,14 @@ async function handle(req, res) {
     }
     if (method === 'DELETE') return apiItemDelete(res, rest);
     return apiItem(res, rest);
+  }
+  if (pathname.startsWith('/api/subs/') && method === 'PUT') {
+    const rest = pathname.slice('/api/subs/'.length);
+    const slash = rest.indexOf('/');
+    const id = slash > 0 ? rest.slice(0, slash) : '';
+    const action = slash > 0 ? rest.slice(slash + 1) : '';
+    if (action === 'local') return apiLocalSubPut(req, res, url, id);
+    return sendStatus(res, 404, '未找到');
   }
   if (pathname.startsWith('/api/subs/')) return apiSubs(req, res, url, pathname.split('/').slice(3));
   if (pathname === '/api/transcode' && method === 'POST') return apiTranscode(req, res);
@@ -216,6 +258,131 @@ async function apiSaveProgress(req, res) {
   if (!id || !resolveItem(id)) return json(res, 404, { ok: false, error: '未知视频' });
   const entry = progress.set(id, Number(body.position), Number(body.duration));
   return json(res, 200, { ok: true, entry });
+}
+
+// ── 网站收藏 ──────────────────────────────────────────────────
+
+/**
+ * 统一把「用户输入错」翻译成 400，真正的异常仍然是 500
+ * @param {http.ServerResponse} res
+ * @param {number} status
+ * @param {() => Promise<Record<string, unknown>>} run
+ */
+async function bookmarkAction(res, status, run) {
+  try {
+    return json(res, status, { ok: true, ...(await run()) });
+  } catch (err) {
+    if (err instanceof BookmarkError) return json(res, 400, { ok: false, error: err.message });
+    // 请求体不是合法 JSON 属于客户端问题，别报成服务器故障
+    if (err instanceof SyntaxError) return json(res, 400, { ok: false, error: '请求内容不是合法 JSON' });
+    console.error('[bookmarks] 操作失败', err);
+    return json(res, 500, { ok: false, error: '收藏操作失败' });
+  }
+}
+
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+function apiBookmarkAdd(req, res) {
+  return bookmarkAction(res, 201, async () => {
+    const body = await readJson(req, 16 * 1024);
+    const result = await bookmarks.add(body);
+    return { ...result, groups: bookmarks.groups() };
+  });
+}
+
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ * @param {string} id
+ */
+function apiBookmarkUpdate(req, res, id) {
+  return bookmarkAction(res, 200, async () => {
+    const body = await readJson(req, 16 * 1024);
+    const item = await bookmarks.update(id, body);
+    return { item, groups: bookmarks.groups() };
+  });
+}
+
+/**
+ * @param {http.ServerResponse} res
+ * @param {string} id
+ */
+function apiBookmarkDelete(res, id) {
+  return bookmarkAction(res, 200, async () => {
+    const item = await bookmarks.remove(id);
+    return { item, groups: bookmarks.groups() };
+  });
+}
+
+/**
+ * @param {http.ServerResponse} res
+ * @param {string} id
+ */
+function apiBookmarkTouch(res, id) {
+  return bookmarkAction(res, 200, async () => ({ item: await bookmarks.touch(id) }));
+}
+
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+function apiBookmarkReorder(req, res) {
+  return bookmarkAction(res, 200, async () => {
+    const body = await readJson(req, 256 * 1024);
+    const count = await bookmarks.reorder(Array.isArray(body?.ids) ? body.ids.map(String) : []);
+    return { count, items: bookmarks.list() };
+  });
+}
+
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+function apiBookmarkImport(req, res) {
+  return bookmarkAction(res, 200, async () => {
+    const body = await readJson(req, 12 * 1024 * 1024);
+    const result = await bookmarks.importHTML(typeof body?.html === 'string' ? body.html : '');
+    return { ...result, items: bookmarks.list() };
+  });
+}
+
+/**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+function apiBookmarkPreview(req, res) {
+  return bookmarkAction(res, 200, async () => {
+    const body = await readJson(req, 8 * 1024);
+    return { preview: await bookmarks.preview(String(body?.url ?? '')) };
+  });
+}
+
+/**
+ * 图标走服务端抓取 + 本地缓存：浏览器只认 /api/favicon?url=…，不直接连第三方
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ * @param {URL} url
+ */
+async function apiFavicon(req, res, url) {
+  const target = url.searchParams.get('url') ?? url.searchParams.get('host') ?? '';
+  if (!target) return sendStatus(res, 400, '缺少 url');
+  try {
+    const icon = await bookmarks.iconFor(target);
+    if (!icon) return sendStatus(res, 404, '没有图标');
+    res.writeHead(200, {
+      'Content-Type': icon.type,
+      'Content-Length': String(icon.body.byteLength),
+      'Cache-Control': 'public, max-age=86400',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    return req.method === 'HEAD' ? res.end() : res.end(icon.body);
+  } catch (err) {
+    if (err instanceof BookmarkError) return sendStatus(res, 400, err.message);
+    console.error('[bookmarks] 图标抓取失败', err);
+    return sendStatus(res, 502, '图标抓取失败');
+  }
 }
 
 /**
@@ -375,6 +542,7 @@ async function apiItemRename(req, res, id) {
       migrateProgress(id, newId);
       await thumbs.rename(id, newId);
       await clips.remapItem(id, newId);
+      await localsubs.rename(id, newId);
     }
     await library.startScan();
     return json(res, 200, { ok: true, id: newId, title: base });
@@ -409,6 +577,7 @@ async function apiItemDelete(res, id) {
 
     progress.remove(id);
     await thumbs.forget(id);
+    await localsubs.forget(id);
     const touched = await clips.dropItem(id);
     await library.startScan();
     return json(res, 200, { ok: true, clips: touched, trashed: true });
@@ -524,6 +693,46 @@ async function apiClipRoute(req, res, rest, method) {
 }
 
 /**
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ * @param {URL} url
+ * @param {string[]} parts [id, index]
+ */
+/**
+ * PUT /api/subs/<id>/local?name=<文件名>
+ * body 就是字幕原始字节（不走 multipart）
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ * @param {URL} url
+ * @param {string} id
+ */
+async function apiLocalSubPut(req, res, url, id) {
+  const item = resolveItem(id);
+  if (!item) return json(res, 404, { ok: false, error: '视频不存在' });
+  if (item.source === 'clip') return json(res, 400, { ok: false, error: '剪辑不能单独挂字幕' });
+
+  const name = safeDecode(url.searchParams.get('name') ?? '');
+  if (!name) return json(res, 400, { ok: false, error: '缺少字幕文件名' });
+
+  try {
+    const buf = await readBody(req, 8 * 1024 * 1024);
+    const entry = await localsubs.add(id, name, buf);
+    // 立即并入当前索引：不用等下一次全量扫描，前端拿到 i 就能马上挂上
+    item.subs = [...item.subs.filter((s) => s.source !== 'local'), ...localsubs.listFor(id)];
+    const index = item.subs.findIndex((s) => s.key === `local:${entry.id}`);
+    return json(res, 200, {
+      ok: true,
+      i: index,
+      sub: { i: index, key: `local:${entry.id}`, label: entry.label, lang: entry.lang },
+      subs: item.subs.map((s, i) => ({ i, key: s.key, label: s.label, lang: s.lang })),
+    });
+  } catch (err) {
+    return json(res, 400, { ok: false, error: errorText(err) });
+  }
+}
+
+/**
+ * GET /api/subs/<id>/<index>?offset=<秒>
  * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
  * @param {URL} url
@@ -844,14 +1053,21 @@ async function servePreview(req, res, url, id) {
   if (!thumbs.enabled) return sendStatus(res, 404, '预览不可用');
   const t = Number(url.searchParams.get('t') ?? '0');
   if (!Number.isFinite(t) || t < 0) return sendStatus(res, 400, '时间点无效');
+  const widthRaw = Number(url.searchParams.get('w') ?? '320');
+  const width = Number.isFinite(widthRaw) ? Math.max(320, Math.min(3840, Math.round(widthRaw))) : 320;
+  const download = url.searchParams.get('dl') === '1';
   try {
     // 剪辑的预览帧：先把整条剪辑的时间轴换算回源视频的秒数
     const frame = item.source === 'clip' ? await clipFrame(item.id, t) : null;
     if (item.source === 'clip' && !frame) return sendStatus(res, 404, '预览生成失败');
     const file = frame
-      ? await thumbs.preview(frame.item, Math.floor(frame.time))
-      : await thumbs.preview(item, Math.min(t, Math.max(0, item.duration - 0.2)));
-    await serveFile(req, res, file, 'image/jpeg', { cacheControl: 'public, max-age=604800, immutable' });
+      ? await thumbs.preview(frame.item, Math.floor(frame.time), width)
+      : await thumbs.preview(item, Math.min(t, Math.max(0, item.duration - 0.2)), width);
+    const name = download ? `${safeBaseName(item.title)} ${Math.round(t)}s.jpg` : undefined;
+    await serveFile(req, res, file, 'image/jpeg', {
+      cacheControl: download ? 'no-store' : 'public, max-age=604800, immutable',
+      disposition: name,
+    });
   } catch {
     sendStatus(res, 404, '预览生成失败');
   }
@@ -869,6 +1085,7 @@ async function serveStatic(req, res, pathname) {
   if (rel === '' || rel === 'index.html') rel = 'index.html';
   else if (rel === 'watch' || rel.startsWith('watch/')) rel = 'watch.html'; // /watch/:id 走前端路由
   else if (rel === 'vault' || rel.startsWith('vault/')) rel = 'vault.html';
+  else if (rel === 'bookmarks' || rel.startsWith('bookmarks/')) rel = 'bookmarks.html';
 
   const abs = path.resolve(PUBLIC_DIR, rel);
   if (abs !== PUBLIC_DIR && !abs.startsWith(PUBLIC_DIR + path.sep)) {
@@ -931,7 +1148,7 @@ function publicItem(item, slim = false) {
       video: NATIVE_VIDEO.has(item.vcodec.toLowerCase()),
       audio: !item.acodec || NATIVE_AUDIO.has(item.acodec.toLowerCase()),
     },
-    subs: item.subs.map((s, i) => ({ i, label: s.label, lang: s.lang })),
+    subs: item.subs.map((s, i) => ({ i, key: s.key, label: s.label, lang: s.lang })),
   };
 }
 

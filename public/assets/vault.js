@@ -3,6 +3,7 @@
 /** @typedef {import('./types.js').WatchDir} WatchDir */
 
 import { icon, esc, fmtSize, getJSON, postJSON, store } from './common.js';
+import { mountBookmarksBar } from './bookmarks-bar.js';
 
 /**
  * @param {string} id
@@ -59,6 +60,7 @@ const state = {
 };
 
 void boot();
+void mountBookmarksBar();
 
 async function boot() {
   bind();

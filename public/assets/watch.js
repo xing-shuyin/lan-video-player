@@ -4,6 +4,7 @@
 
 import { icon, esc, fmtTime, fmtSize, epLabel, resolutionLabel, getJSON, postJSON, requestJSON, store } from './common.js';
 import { createToast, createHud, copyText } from './ui.js';
+import { mediaUrl, posterUrl, previewUrl, subUrl } from './media.js';
 import { createClipPanel } from './clip.js';
 import { mountBookmarksBar } from './bookmarks-bar.js';
 
@@ -40,6 +41,13 @@ const vmeta = $('vmeta');
 const toasts = $('toasts');
 const toast = createToast(toasts);
 const hud = createHud(stage);
+const downloadBtn = $('downloadBtn');
+const shotBtn = $('shotBtn');
+const copyBtn = $('copyBtn');
+const watchedBtn = $('watchedBtn');
+const subFile = /** @type {HTMLInputElement} */ ($('subFile'));
+const helpSheet = /** @type {HTMLDialogElement} */ ($('helpSheet'));
+const helpGrid = $('helpGrid');
 const ends = $('ends');
 const endsTitle = $('endsTitle');
 const endsText = $('endsText');
@@ -88,7 +96,27 @@ const state = {
   /** @type {Item|null} */ next: null,
   subIndex: -1,
   subOffset: 0,
+  /** @type {string|null} 当前字幕的稳定标识，用于记住选择 */
+  subKey: null,
+  /** @type {{key: string|null, offset: number, size: 'sm'|'md'|'lg'}|null} */
+  subPrefs: null,
   /** @type {'sm'|'md'|'lg'} */ subSize: /** @type {any} */ (store.get('subSize', 'md')),
+  /** @type {{at: number, side: string}|null} */
+  lastTap: null,
+  /** @type {number|undefined} */
+  tapTimer: undefined,
+  /** @type {boolean} */
+  suppressClick: false,
+  /** @type {string} */
+  lastPointerType: 'mouse',
+  /** @type {boolean} */
+  longPress: false,
+  /** @type {number} */
+  brightness: 1,
+  /** @type {number} */
+  lastMediaUpdate: 0,
+  /** @type {boolean} */
+  exporting: false,
   dragging: false,
   pendingSeek: 0,
   lastSaved: -1,
@@ -168,6 +196,7 @@ async function boot() {
 
   applyMeta();
   applyStoredSettings();
+  applySubtitlePrefs();
   applyPlayMode();
   renderQualityMenu();
   void loadQueue();
@@ -187,6 +216,9 @@ async function boot() {
 
   updateNavButtons();
 
+  setupMediaSession();
+  renderWatchedButton();
+
   loading.hidden = true;
   showFirstHint();
 }
@@ -201,7 +233,7 @@ function applyMeta() {
 
   renderMeta();
   errPath.textContent = item.rel ?? item.name ?? '';
-  errDownload.href = `/media/${item.id}?dl=1`;
+  errDownload.href = mediaUrl(item.id, { download: true });
 }
 
 /** 标题下方的信息行（转码时会实时变化，所以单独抽出来） */
@@ -242,6 +274,44 @@ function applyStoredSettings() {
   updateVolumeIcon();
   updateSpeedButton();
   renderSpeedMenu();
+}
+
+/** 字幕选择/延迟/字号按片记忆：换片不串，换设备也不互相影响 */
+function applySubtitlePrefs() {
+  const item = state.item;
+  if (!item) return;
+  const saved = store.get(`subPrefs:${item.id}`, null);
+  if (!saved || typeof saved !== 'object') {
+    state.subPrefs = null;
+    return;
+  }
+  if (Number.isFinite(Number(saved.offset))) {
+    state.subOffset = Math.max(-30, Math.min(30, Number(saved.offset)));
+  }
+  if (['sm', 'md', 'lg'].includes(String(saved.size))) {
+    state.subSize = /** @type {'sm'|'md'|'lg'} */ (saved.size);
+  }
+  state.subPrefs = {
+    key: typeof saved.key === 'string' ? saved.key : null,
+    offset: state.subOffset,
+    size: state.subSize,
+  };
+  state.subKey = state.subPrefs.key;
+}
+
+/** 当前选中的字幕（没有则 null） */
+function currentSub() {
+  if (state.subIndex < 0) return null;
+  return state.item?.subs?.find((s) => s.i === state.subIndex) ?? null;
+}
+
+function persistSubPrefs() {
+  const item = state.item;
+  if (!item) return;
+  const sub = currentSub();
+  state.subKey = sub?.key ?? null;
+  state.subPrefs = { key: state.subKey, offset: state.subOffset, size: state.subSize };
+  store.set(`subPrefs:${item.id}`, state.subPrefs);
 }
 
 function startPlayback() {
@@ -705,9 +775,39 @@ function bindGlobalEvents() {
   bigPlay.addEventListener('click', togglePlay);
   video.addEventListener('click', () => {
     if (state.dragging) return;
+    if (state.suppressClick) {
+      state.suppressClick = false;
+      return;
+    }
+    // 触摸端双击要快进，单击延迟 240ms 再切换播放，避免第一下先暂停
+    if (state.lastPointerType === 'touch') {
+      if (state.tapTimer) {
+        window.clearTimeout(state.tapTimer);
+        state.tapTimer = undefined;
+        return;
+      }
+      state.tapTimer = window.setTimeout(() => {
+        state.tapTimer = undefined;
+        togglePlay();
+      }, 240);
+      return;
+    }
     togglePlay();
   });
-  video.addEventListener('dblclick', toggleFullscreen);
+  video.addEventListener('dblclick', () => {
+    // 移动端双击由手势层接管（快进），不要顺带全屏
+    if (state.lastPointerType === 'touch') return;
+    toggleFullscreen();
+  });
+
+  document.addEventListener(
+    'pointerdown',
+    (ev) => {
+      state.lastPointerType = ev.pointerType;
+    },
+    true,
+  );
+  bindGestures();
 
   $('clipBtn').addEventListener('click', () => {
     if (state.item?.source === 'clip') {
@@ -812,6 +912,28 @@ function bindGlobalEvents() {
   modeBtn.addEventListener('click', cyclePlayMode);
 
   moreBtn.addEventListener('click', () => toggleMenu(moreMenu));
+  downloadBtn.addEventListener('click', () => {
+    closeMenus();
+    void downloadCurrent();
+  });
+  shotBtn.addEventListener('click', () => {
+    closeMenus();
+    saveCurrentFrame();
+  });
+  copyBtn.addEventListener('click', () => {
+    closeMenus();
+    void copyCurrentLink();
+  });
+  watchedBtn.addEventListener('click', () => {
+    closeMenus();
+    void toggleWatched();
+  });
+  subFile.addEventListener('change', () => {
+    const file = subFile.files?.[0];
+    subFile.value = '';
+    if (file) void uploadSubtitle(file);
+  });
+  $('helpClose').addEventListener('click', () => helpSheet.close());
   $('renameBtn').addEventListener('click', () => {
     closeMenus();
     void renameCurrent();
@@ -864,6 +986,365 @@ function bindGlobalEvents() {
     state.previewEnabled = false;
     hidePreview();
   });
+}
+
+/* ────────────────────────────── 锁屏 / 耳机控制 ────────────────────────────── */
+
+function setupMediaSession() {
+  const item = state.item;
+  if (!item || !('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
+  const ep = epLabel(item.season, item.episode);
+  const res = resolutionLabel(item.width ?? 0, item.height ?? 0);
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: ep ? `${item.title} · ${ep}` : item.title,
+      artist: [item.year, res].filter(Boolean).join(' · ') || '局域网影院',
+      album: '局域网影院',
+      artwork: [{ src: posterUrl(item), sizes: '640x360', type: 'image/jpeg' }],
+    });
+  } catch {
+    /* 老浏览器没有 MediaMetadata */
+  }
+
+  const session = navigator.mediaSession;
+  /**
+   * @param {MediaSessionAction} action
+   * @param {MediaSessionActionHandler | null} handler
+   */
+  const set = (action, handler) => {
+    try {
+      session.setActionHandler(action, handler);
+    } catch {
+      /* 不支持的动作忽略即可 */
+    }
+  };
+  set('play', () => {
+    if (video.paused) void video.play().catch(() => {});
+  });
+  set('pause', () => video.pause());
+  set('seekbackward', (details) => seekTo(uiPosition() - (details.seekOffset ?? 10)));
+  set('seekforward', (details) => seekTo(uiPosition() + (details.seekOffset ?? 10)));
+  set('seekto', (details) => {
+    if (typeof details.seekTime === 'number') seekTo(details.seekTime);
+  });
+  set('previoustrack', () => navigate(state.prev));
+  set('nexttrack', () => navigate(pickNext()));
+}
+
+/** 锁屏进度条：节流到 1 秒，duration 未知时直接跳过（Safari 会抛错） */
+function updateMediaSessionPosition() {
+  if (!('mediaSession' in navigator)) return;
+  const now = performance.now();
+  if (now - state.lastMediaUpdate < 900) return;
+  state.lastMediaUpdate = now;
+  const dur = uiDuration();
+  if (!(dur > 0) || !Number.isFinite(dur)) return;
+  try {
+    navigator.mediaSession.setPositionState({
+      duration: dur,
+      position: Math.min(dur, Math.max(0, uiPosition())),
+      playbackRate: video.playbackRate > 0 ? video.playbackRate : 1,
+    });
+  } catch {
+    /* 某些浏览器只允许在播放中设置 */
+  }
+}
+
+/* ────────────────────────────── 菜单动作 ────────────────────────────── */
+
+/** 剪辑导出前先等“统一参数”完成，否则浏览器会下载到一个 503 文本 */
+async function downloadCurrent() {
+  const item = state.item;
+  if (!item || state.exporting) return;
+
+  if (item.source !== 'clip') {
+    location.href = mediaUrl(item.id, { download: true });
+    return;
+  }
+
+  state.exporting = true;
+  hud.show({ icon: icon('download'), text: '正在准备剪辑…', sub: '参数不一致的片段需要先统一' }, 60_000);
+  try {
+    for (let i = 0; i < 300; i++) {
+      const res = /** @type {any} */ (await getJSON(`/media/${item.id}?probe=1`));
+      if (res?.ok) {
+        hud.hide();
+        location.href = mediaUrl(item.id, { download: true });
+        return;
+      }
+      if (res?.pending) {
+        const total = Number(res.total) || 0;
+        const done = Number(res.done) || 0;
+        hud.show({ icon: icon('download'), text: '正在准备剪辑…', sub: total ? `${done}/${total} 段` : '请稍等' }, 60_000);
+      } else {
+        throw new Error(res?.error || '导出准备失败');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    throw new Error('准备时间太长了，稍后再试');
+  } catch (err) {
+    hud.hide();
+    toast(`导出失败：${err instanceof Error ? err.message : err}`);
+  } finally {
+    state.exporting = false;
+  }
+}
+
+function saveCurrentFrame() {
+  const item = state.item;
+  if (!item) return;
+  location.href = previewUrl(item.id, uiPosition(), { width: 1920, download: true });
+}
+
+async function copyCurrentLink() {
+  const url = location.href;
+  if (await copyText(url)) {
+    toast('链接已复制');
+    return;
+  }
+  // HTTP 局域网不是安全上下文，剪贴板 API 不可用：给出可手动复制的窗口
+  window.prompt('复制这个链接：', url);
+}
+
+async function toggleWatched() {
+  const item = state.item;
+  if (!item) return;
+  const dur = uiDuration() || item.duration || 0;
+  const finished = Boolean(item.progress?.finished);
+  try {
+    if (finished) {
+      await requestJSON(`/api/progress/${item.id}`, { method: 'DELETE' });
+      item.progress = null;
+      toast('已标记为未看');
+    } else {
+      if (!(dur > 0)) return toast('还没拿到时长，稍后再试');
+      await postJSON('/api/progress', { id: item.id, position: Math.round(dur), duration: Math.round(dur) });
+      item.progress = { position: dur, duration: dur, finished: true, updatedAt: Date.now() };
+      toast('已标记为已看');
+    }
+    renderWatchedButton();
+  } catch (err) {
+    toast(`操作失败：${err instanceof Error ? err.message : err}`);
+  }
+}
+
+function renderWatchedButton() {
+  const finished = Boolean(state.item?.progress?.finished);
+  const label = watchedBtn.querySelector('span');
+  if (label) label.textContent = finished ? '标记为未看' : '标记为已看';
+  setIcon(watchedBtn, finished ? 'replay' : 'check');
+}
+
+/**
+ * 上传本地字幕（.srt/.ass/.ssa/.vtt），服务端统一转成 VTT 保存
+ * @param {File} file
+ */
+async function uploadSubtitle(file) {
+  const item = state.item;
+  if (!item) return;
+  try {
+    const res = await fetch(`/api/subs/${encodeURIComponent(item.id)}/local?name=${encodeURIComponent(file.name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    const data = /** @type {any} */ (await res.json().catch(() => ({})));
+    if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    if (Array.isArray(data.subs)) item.subs = data.subs;
+    state.subIndex = Number(data.i) >= 0 ? Number(data.i) : -1;
+    applySubtitle();
+    persistSubPrefs();
+    renderCcMenu();
+    toast(`已加载字幕：${data.sub?.label ?? file.name}`);
+  } catch (err) {
+    toast(`字幕加载失败：${err instanceof Error ? err.message : err}`);
+  }
+}
+
+/* ────────────────────────────── 手势 ────────────────────────────── */
+
+function suppressNextClick() {
+  state.suppressClick = true;
+  window.setTimeout(() => {
+    state.suppressClick = false;
+  }, 400);
+}
+
+/** 手机端：双击左右快退/快进、纵向滑动调音量/亮度、长按 2× */
+function bindGestures() {
+  /** @type {null | {id: number, x: number, y: number, t: number, mode: 'none'|'volume'|'brightness'|'seek', startVolume: number, startBrightness: number, startPos: number, moved: boolean}} */
+  let g = null;
+  /** @type {number|undefined} */
+  let longPress;
+  let rateBeforeLongPress = 1;
+
+  stage.addEventListener(
+    'pointerdown',
+    (ev) => {
+      if (ev.pointerType !== 'touch') return;
+      const target = /** @type {HTMLElement} */ (ev.target);
+      if (
+        target.closest('.controls, .titlebar, .menu, .menu-anchor, .ends, .error-panel, .clip-panel, dialog, .big-play, .player-loading')
+      ) {
+        return;
+      }
+      if (!ends.hidden) return;
+      g = {
+        id: ev.pointerId,
+        x: ev.clientX,
+        y: ev.clientY,
+        t: performance.now(),
+        mode: 'none',
+        startVolume: video.volume,
+        startBrightness: state.brightness,
+        startPos: uiPosition(),
+        moved: false,
+      };
+      state.longPress = false;
+      longPress = window.setTimeout(() => {
+        if (!g || g.moved || video.paused || g.mode !== 'none') return;
+        rateBeforeLongPress = video.playbackRate;
+        video.playbackRate = 2;
+        state.longPress = true;
+        hud.show({ icon: icon('forward'), text: '2× 倍速', sub: '松开恢复' }, 60_000);
+      }, 500);
+    },
+    { passive: true },
+  );
+
+  stage.addEventListener(
+    'pointermove',
+    (ev) => {
+      if (!g || ev.pointerId !== g.id) return;
+      const dx = ev.clientX - g.x;
+      const dy = ev.clientY - g.y;
+      if (!g.moved) {
+        if (Math.hypot(dx, dy) < 12) return;
+        g.moved = true;
+        if (longPress) {
+          window.clearTimeout(longPress);
+          longPress = undefined;
+        }
+        if (Math.abs(dy) > Math.abs(dx) * 1.2) {
+          g.mode = g.x > window.innerWidth / 2 ? 'volume' : 'brightness';
+        } else {
+          g.mode = 'seek';
+        }
+      }
+
+      if (g.mode === 'volume') {
+        const v = Math.max(0, Math.min(1, g.startVolume - dy / Math.max(240, stage.clientHeight * 0.7)));
+        video.volume = v;
+        video.muted = v === 0;
+        volumeInput.value = String(v);
+        updateVolumeIcon();
+        store.set('volume', v);
+        hud.show({ icon: icon(v === 0 ? 'mute' : 'volume'), text: `${Math.round(v * 100)}%` });
+      } else if (g.mode === 'brightness') {
+        state.brightness = Math.max(0.3, Math.min(1.4, g.startBrightness - dy / Math.max(240, stage.clientHeight * 0.8)));
+        video.style.filter = `brightness(${state.brightness.toFixed(2)})`;
+        hud.show({ icon: icon('sun'), text: `亮度 ${Math.round(state.brightness * 100)}%` });
+      } else if (g.mode === 'seek') {
+        const total = uiDuration();
+        if (!(total > 0)) return;
+        const delta = (dx / Math.max(1, stage.clientWidth)) * Math.min(180, total);
+        const target = Math.max(0, Math.min(total - 0.2, g.startPos + delta));
+        state.pendingSeek = target;
+        hud.show(
+          {
+            icon: icon(delta >= 0 ? 'forward' : 'backward'),
+            text: `${delta >= 0 ? '+' : ''}${Math.round(delta)} 秒`,
+            sub: fmtTime(target),
+          },
+          10_000,
+        );
+        ev.preventDefault();
+      }
+    },
+    { passive: false },
+  );
+
+  /** @param {PointerEvent} ev */
+  const finish = (ev) => {
+    if (!g || ev.pointerId !== g.id) return;
+    if (longPress) {
+      window.clearTimeout(longPress);
+      longPress = undefined;
+    }
+    const mode = g.mode;
+    const moved = g.moved;
+    const pending = state.pendingSeek;
+    const wasLong = state.longPress;
+
+    if (!moved && !wasLong) {
+      const now = performance.now();
+      const side =
+        ev.clientX < window.innerWidth * 0.35 ? 'left' : ev.clientX > window.innerWidth * 0.65 ? 'right' : 'center';
+      const last = state.lastTap;
+      if (last && now - last.at < 320 && last.side === side && side !== 'center') {
+        state.lastTap = null;
+        if (state.tapTimer) {
+          window.clearTimeout(state.tapTimer);
+          state.tapTimer = undefined;
+        }
+        suppressNextClick();
+        const delta = side === 'right' ? 10 : -10;
+        seekTo(uiPosition() + delta);
+        hud.show({
+          icon: icon(delta > 0 ? 'forward' : 'backward'),
+          text: `${delta > 0 ? '+' : ''}${delta} 秒`,
+          sub: fmtTime(uiPosition()),
+        });
+      } else {
+        state.lastTap = { at: now, side };
+      }
+    } else if (moved) {
+      if (mode === 'seek' && Number.isFinite(pending)) seekTo(pending);
+      suppressNextClick();
+    } else if (wasLong) {
+      suppressNextClick();
+    }
+
+    if (wasLong) {
+      video.playbackRate = rateBeforeLongPress;
+      state.longPress = false;
+      hud.hide();
+    }
+    g = null;
+  };
+
+  stage.addEventListener('pointerup', finish);
+  stage.addEventListener('pointercancel', finish);
+}
+
+/* ────────────────────────────── 帮助面板 ────────────────────────────── */
+
+/** @type {Array<[string, string]>} */
+const HELP_ROWS = [
+  ['空格 / K', '播放 / 暂停'],
+  ['← / →', '后退 / 前进 5 秒'],
+  ['J / L', '后退 / 前进 10 秒'],
+  ['↑ / ↓', '音量 ±5%'],
+  ['M', '静音'],
+  ['F', '全屏'],
+  ['C', '开关字幕'],
+  ['[ / ]', '标剪辑入点 / 出点'],
+  [', / .', '减速 / 加速'],
+  ['0 – 9', '跳到 0% – 90%'],
+  ['?', '打开这份快捷键表'],
+  ['Esc', '退出全屏 / 返回列表'],
+];
+
+function toggleHelp() {
+  if (!helpSheet) return;
+  if (helpSheet.open) {
+    helpSheet.close();
+    return;
+  }
+  helpGrid.innerHTML = HELP_ROWS.map(
+    ([key, label]) => `<div class="help-row"><span>${esc(label)}</span><kbd>${esc(key)}</kbd></div>`,
+  ).join('');
+  helpSheet.showModal();
 }
 
 /* ────────────────────────────── 播放控制 ────────────────────────────── */
@@ -1017,6 +1498,7 @@ function updateProgressUI() {
     seekBuffer.style.left = `${leftPct}%`;
     seekBuffer.style.width = `${widthPct}%`;
   }
+  updateMediaSessionPosition();
 }
 
 /** 用 rAF 让进度条平滑推进（timeupdate 只有 4Hz） */
@@ -1073,13 +1555,20 @@ function hidePreview() {
 
 function setupSubtitles() {
   const subs = state.item?.subs ?? [];
-  ccBtn.disabled = subs.length === 0;
+  ccBtn.disabled = !state.item;
   ccBtn.classList.toggle('is-active', state.subIndex >= 0);
   applyCueSize(state.subSize);
 
-  // 默认开启中文字幕，省一次点击
-  const zh = subs.find((s) => s.lang === 'zh');
-  if (zh) state.subIndex = zh.i;
+  if (state.subPrefs && 'key' in state.subPrefs) {
+    // 用户在这部片上做过选择（包括“关闭”），一律尊重
+    const found = state.subPrefs.key ? subs.find((s) => s.key === state.subPrefs?.key) : undefined;
+    state.subIndex = found ? found.i : -1;
+  } else {
+    // 默认开启中文字幕，省一次点击
+    const zh = subs.find((s) => s.lang === 'zh');
+    if (zh) state.subIndex = zh.i;
+  }
+  state.subKey = currentSub()?.key ?? null;
 
   renderCcMenu();
   // 字幕要在 video 有 src 之后挂，否则 Chrome 会丢 cues；转码路径由 onHlsReady 负责
@@ -1119,7 +1608,7 @@ function applySubtitle() {
   track.label = sub.label;
   // 转码后视频时间轴从 baseTime 开始，字幕要整体前移相同的量（用户手动调的字幕延迟仍然叠加）
   const shift = state.subOffset - (state.mode === 'hls' ? state.baseTime : 0);
-  track.src = `/api/subs/${state.item?.id ?? itemId}/${sub.i}?offset=${shift.toFixed(1)}`;
+  track.src = subUrl(state.item?.id ?? itemId, sub.i, shift);
   ccBtn.classList.add('is-active');
   ccBtn.title = `字幕：${sub.label}`;
 }
@@ -1160,43 +1649,48 @@ function escapeCue(text) {
 
 function renderCcMenu() {
   const subs = state.item?.subs ?? [];
-  if (!subs.length) {
-    ccMenu.innerHTML = `<div class="menu-label">字幕</div><div class="menu-row"><span class="lbl">这个视频没有外挂字幕</span></div>`;
-    return;
-  }
-
-  /** @type {Array<{i: number, label: string}>} */
-  const options = [{ i: -1, label: '关闭字幕' }, ...subs.map((s) => ({ i: s.i, label: s.label }))];
   const offsetText = `${state.subOffset > 0 ? '+' : ''}${state.subOffset.toFixed(1)}s`;
   const sizes = /** @type {Array<['sm'|'md'|'lg', string]>} */ ([['sm', '小'], ['md', '中'], ['lg', '大']]);
+  const uploadRow = state.item?.source === 'clip'
+    ? ''
+    : `<div class="menu-sep"></div>
+    <button class="menu-item" type="button" data-sub-upload>${icon('upload')}<span>加载本地字幕…</span></button>`;
 
-  ccMenu.innerHTML = `
-    <div class="menu-label">字幕</div>
-    ${options
-      .map(
-        (o) => `<button class="menu-item" type="button" data-sub="${o.i}" role="menuitemradio" aria-checked="${o.i === state.subIndex}">
-          ${icon('check', 'check')}<span>${esc(o.label)}</span>
-        </button>`,
-      )
-      .join('')}
-    <div class="menu-sep"></div>
-    <div class="menu-row">
-      <span class="lbl">延迟</span>
-      <button class="mini-btn" type="button" data-offset="-0.5">−0.5</button>
-      <span class="tnum" style="min-width:46px;text-align:center">${offsetText}</span>
-      <button class="mini-btn" type="button" data-offset="0.5">+0.5</button>
-    </div>
-    <div class="menu-row">
-      <span class="lbl">字号</span>
-      ${sizes
-        .map(([value, label]) => `<button class="mini-btn${state.subSize === value ? ' is-on' : ''}" type="button" data-size="${value}">${label}</button>`)
+  if (!subs.length) {
+    ccMenu.innerHTML = `<div class="menu-label">字幕</div><div class="menu-row"><span class="lbl">这个视频还没有字幕</span></div>${uploadRow}`;
+  } else {
+    /** @type {Array<{i: number, label: string}>} */
+    const options = [{ i: -1, label: '关闭字幕' }, ...subs.map((s) => ({ i: s.i, label: s.label }))];
+    ccMenu.innerHTML = `
+      <div class="menu-label">字幕</div>
+      ${options
+        .map(
+          (o) => `<button class="menu-item" type="button" data-sub="${o.i}" role="menuitemradio" aria-checked="${o.i === state.subIndex}">
+            ${icon('check', 'check')}<span>${esc(o.label)}</span>
+          </button>`,
+        )
         .join('')}
-    </div>`;
+      <div class="menu-sep"></div>
+      <div class="menu-row">
+        <span class="lbl">延迟</span>
+        <button class="mini-btn" type="button" data-offset="-0.5">−0.5</button>
+        <span class="tnum" style="min-width:46px;text-align:center">${offsetText}</span>
+        <button class="mini-btn" type="button" data-offset="0.5">+0.5</button>
+      </div>
+      <div class="menu-row">
+        <span class="lbl">字号</span>
+        ${sizes
+          .map(([value, label]) => `<button class="mini-btn${state.subSize === value ? ' is-on' : ''}" type="button" data-size="${value}">${label}</button>`)
+          .join('')}
+      </div>
+      ${uploadRow}`;
+  }
 
   ccMenu.querySelectorAll('[data-sub]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.subIndex = Number(btn.getAttribute('data-sub'));
       applySubtitle();
+      persistSubPrefs();
       renderCcMenu();
     });
   });
@@ -1205,6 +1699,7 @@ function renderCcMenu() {
       const delta = Number(btn.getAttribute('data-offset'));
       state.subOffset = Math.max(-30, Math.min(30, Math.round((state.subOffset + delta) * 10) / 10));
       if (state.subIndex >= 0) applySubtitle();
+      persistSubPrefs();
       renderCcMenu();
       toast(`字幕延迟 ${state.subOffset > 0 ? '+' : ''}${state.subOffset.toFixed(1)} 秒`);
     });
@@ -1214,8 +1709,13 @@ function renderCcMenu() {
       const size = /** @type {'sm'|'md'|'lg'} */ (btn.getAttribute('data-size') ?? 'md');
       applyCueSize(size);
       store.set('subSize', size);
+      persistSubPrefs();
       renderCcMenu();
     });
+  });
+  ccMenu.querySelector('[data-sub-upload]')?.addEventListener('click', () => {
+    closeMenus();
+    subFile.click();
   });
 }
 
@@ -1277,7 +1777,7 @@ function showFirstHint() {
   if (state.hinted || store.get('hintShown', false)) return;
   state.hinted = true;
   store.set('hintShown', true);
-  window.setTimeout(() => toast('空格 播放/暂停 · ← → 快进 · F 全屏 · C 字幕'), 1400);
+  window.setTimeout(() => toast('空格 播放/暂停 · ← → 快进 · F 全屏 · C 字幕 · ? 快捷键'), 1400);
 }
 
 /** 显示控件并重置自动隐藏计时 */
@@ -1671,6 +2171,8 @@ function onKeyDown(ev) {
   // 事件目标可能是 document（合成事件 / 焦点丢失），先挡住再谈匹配
   if (!(target instanceof HTMLElement) || target.matches('input, select, textarea')) return;
   if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  // 模态框内交给浏览器自己处理（Esc 关闭、表单输入）
+  if (helpSheet?.open || sheet.open) return;
 
   switch (ev.key) {
     case ' ':
@@ -1725,6 +2227,10 @@ function onKeyDown(ev) {
       video.muted = !video.muted;
       updateVolumeIcon();
       toast(video.muted ? '已静音' : '取消静音');
+      break;
+    case '?':
+      ev.preventDefault();
+      toggleHelp();
       break;
     case 'f':
     case 'F':
