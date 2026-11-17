@@ -213,6 +213,61 @@ export function sortVtt(vtt) {
   return out.join('\n');
 }
 
+/** @type {Record<string, {label: string, lang: string}>} */
+const ISO_LANGS = {
+  chi: { label: '中文', lang: 'zh' },
+  zho: { label: '中文', lang: 'zh' },
+  zh: { label: '中文', lang: 'zh' },
+  cmn: { label: '中文', lang: 'zh' },
+  yue: { label: '粤语', lang: 'zh' },
+  eng: { label: 'English', lang: 'en' },
+  en: { label: 'English', lang: 'en' },
+  jpn: { label: '日本語', lang: 'ja' },
+  ja: { label: '日本語', lang: 'ja' },
+  kor: { label: '한국어', lang: 'ko' },
+  ko: { label: '한국어', lang: 'ko' },
+  fre: { label: 'Français', lang: 'fr' },
+  fra: { label: 'Français', lang: 'fr' },
+  fr: { label: 'Français', lang: 'fr' },
+  ger: { label: 'Deutsch', lang: 'de' },
+  deu: { label: 'Deutsch', lang: 'de' },
+  de: { label: 'Deutsch', lang: 'de' },
+  spa: { label: 'Español', lang: 'es' },
+  es: { label: 'Español', lang: 'es' },
+  rus: { label: 'Русский', lang: 'ru' },
+  ru: { label: 'Русский', lang: 'ru' },
+  por: { label: 'Português', lang: 'pt' },
+  pt: { label: 'Português', lang: 'pt' },
+  ita: { label: 'Italiano', lang: 'it' },
+  it: { label: 'Italiano', lang: 'it' },
+  ara: { label: 'العربية', lang: 'ar' },
+  ar: { label: 'العربية', lang: 'ar' },
+  hin: { label: 'हिन्दी', lang: 'hi' },
+  hi: { label: 'हिन्दी', lang: 'hi' },
+  tha: { label: 'ไทย', lang: 'th' },
+  th: { label: 'ไทย', lang: 'th' },
+  vie: { label: 'Tiếng Việt', lang: 'vi' },
+  vi: { label: 'Tiếng Việt', lang: 'vi' },
+};
+
+/**
+ * 内嵌轨道的人类可读名：优先用容器里的 title，其次按语言标签兜底
+ * @param {string} tag ISO 639 语言码
+ * @param {string} title 容器内的轨道标题
+ * @param {string} fallback
+ * @returns {{ label: string, lang: string }}
+ */
+export function languageLabel(tag, title, fallback = '字幕') {
+  const key = String(tag ?? '').toLowerCase().split(/[-_]/)[0] ?? '';
+  const known = ISO_LANGS[key];
+  const cleanTitle = String(title ?? '').trim();
+  if (cleanTitle && cleanTitle.toLowerCase() !== key) {
+    return { label: cleanTitle.slice(0, 40), lang: known?.lang ?? key ?? '' };
+  }
+  if (known) return known;
+  return { label: key && key !== 'und' ? `${fallback} (${key})` : fallback, lang: key === 'und' ? '' : key };
+}
+
 /**
  * @param {string} ts 例如 00:01:02.500 或 01:02.500
  * @returns {number} 秒
@@ -269,6 +324,37 @@ export function inferLanguage(baseName, videoBase) {
     if (hint.re.test(suffix)) return { label: hint.label, lang: hint.lang };
   }
   return { label: '字幕', lang: '' };
+}
+
+/**
+ * 从容器里抽出内嵌字幕轨并转成 WebVTT（文本类字幕；位图字幕会失败，上层提前过滤）
+ * @param {string} file 视频文件
+ * @param {number} streamIndex -map 0:s:N 里的 N
+ * @param {string} cacheDir
+ * @returns {Promise<string>}
+ */
+export async function extractEmbeddedVtt(file, streamIndex, cacheDir) {
+  const stat = await fsp.stat(file);
+  const key = sha1(`${file.toLowerCase()}|${stat.size}|${Math.floor(stat.mtimeMs)}|s${streamIndex}`);
+  const cachePath = path.join(cacheDir, 'subs', `emb-${key}.vtt`);
+
+  try {
+    return await fsp.readFile(cachePath, 'utf8');
+  } catch {
+    /* 未命中缓存 */
+  }
+
+  // 只解字幕轨，不解码画面，所以再长的片子也很快
+  const stdout = await ffmpeg(
+    ['-v', 'error', '-i', file, '-map', `0:s:${streamIndex}`, '-f', 'webvtt', '-'],
+    { timeout: 180_000 },
+  );
+  let vtt = stdout.toString('utf8').replace(/\r\n?/g, '\n');
+  if (!/^\uFEFF?WEBVTT/.test(vtt.trimStart())) vtt = `WEBVTT\n\n${vtt}`;
+
+  await fsp.mkdir(path.dirname(cachePath), { recursive: true });
+  await fsp.writeFile(cachePath, vtt, 'utf8');
+  return vtt;
 }
 
 /**

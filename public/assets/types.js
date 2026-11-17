@@ -15,6 +15,16 @@ export {};
  * @property {string} key 稳定标识（side:… / local:…），用于记住选择
  * @property {string} label 例如「简体中文」
  * @property {string} lang 语言代码
+ * @property {'sidecar'|'local'|'embedded'|'clip'} [kind]
+ */
+
+/**
+ * @typedef {object} AudioTrack
+ * @property {number} i 序号，传给 /api/transcode 的 audio
+ * @property {string} label
+ * @property {string} lang
+ * @property {string} codec
+ * @property {number} channels
  */
 
 /**
@@ -40,6 +50,7 @@ export {};
  * @property {{ container: boolean, video: boolean, audio: boolean }} [native]
  * @property {'library'|'vault'|'clip'} [source]
  * @property {Sub[]} [subs]
+ * @property {AudioTrack[]} [audios]
  */
 
 /**

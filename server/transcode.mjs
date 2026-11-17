@@ -75,6 +75,7 @@ const CANDIDATES = /** @type {EncoderSpec[]} */ ([
  * @property {number} start
  * @property {string} quality
  * @property {'remux'|'audio'|'video'} mode
+ * @property {number} audio 选中的音轨序号
  * @property {import('node:child_process').ChildProcess} proc
  * @property {number} createdAt
  * @property {number} lastAccess
@@ -172,7 +173,7 @@ export class Transcoder {
   /**
    * 开启一个转码会话
    * @param {{id: string, absPath: string, width: number, height: number, vcodec: string, acodec: string, fps: number}} item
-   * @param {{start?: number, quality?: string, mode?: string}} [opts]
+   * @param {{start?: number, quality?: string, mode?: string, audio?: number}} [opts]
    */
   async start(item, opts = {}) {
     if (!this.available || !this.#encoder) throw new Error('转码不可用：缺少 ffmpeg 或 H.264 编码器');
@@ -197,6 +198,7 @@ export class Transcoder {
     await fsp.mkdir(dir, { recursive: true });
 
     const q = QUALITIES[quality];
+    const audio = Number.isInteger(opts.audio) && /** @type {number} */ (opts.audio) >= 0 ? /** @type {number} */ (opts.audio) : 0;
     const args = buildArgs({
       input: item.absPath,
       dir,
@@ -206,6 +208,7 @@ export class Transcoder {
       encoder: this.#encoder,
       sourceHeight: item.height,
       fps: item.fps ?? 0,
+      audio,
     });
 
     const proc = spawn('ffmpeg', args, {
@@ -225,6 +228,7 @@ export class Transcoder {
       start,
       quality,
       mode,
+      audio,
       proc,
       createdAt: Date.now(),
       lastAccess: Date.now(),
@@ -272,6 +276,7 @@ export class Transcoder {
       duration: null,
       mode,
       quality,
+      audio,
       encoder: this.#encoder.name,
       hardware: this.#encoder.hw,
       created: Date.now(),
@@ -346,9 +351,10 @@ export class Transcoder {
  * @param {EncoderSpec} opts.encoder
  * @param {number} opts.sourceHeight
  * @param {number} opts.fps
+ * @param {number} [opts.audio] 音轨序号（-map 0:a:N）
  * @returns {string[]}
  */
-function buildArgs({ input, dir, start, mode, q, encoder, sourceHeight, fps }) {
+function buildArgs({ input, dir, start, mode, q, encoder, sourceHeight, fps, audio = 0 }) {
   /** @type {string[]} */
   const args = ['-hide_banner', '-nostdin', '-v', 'error', '-progress', 'pipe:1', '-nostats'];
 
@@ -356,7 +362,7 @@ function buildArgs({ input, dir, start, mode, q, encoder, sourceHeight, fps }) {
   if (start > 0.05) args.push('-ss', start.toFixed(3));
   args.push('-i', input);
 
-  args.push('-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn');
+  args.push('-map', '0:v:0', '-map', `0:a:${audio}?`, '-sn', '-dn');
   args.push('-max_muxing_queue_size', '1024');
 
   // ── 视频 ──

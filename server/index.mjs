@@ -15,7 +15,7 @@ import { ProgressStore, normalizeProfileId } from './progress.mjs';
 import { Profiles } from './profiles.mjs';
 import { Thumbnails } from './thumbs.mjs';
 import { serveFile, sendStatus } from './stream.mjs';
-import { toVttText, shiftVtt, sliceVtt, sortVtt } from './subtitles.mjs';
+import { toVttText, shiftVtt, sliceVtt, sortVtt, extractEmbeddedVtt, languageLabel } from './subtitles.mjs';
 import { json, readJson, readBody, mimeFor } from './util.mjs';
 import { hasBinary } from './ffmpeg.mjs';
 import { Transcoder } from './transcode.mjs';
@@ -65,6 +65,7 @@ const library = new Library({
   ...config,
   vaultProvider: () => vault.mediaItems(),
   localSubsProvider: (itemId) => localsubs.listFor(itemId),
+  embeddedSubs: haveFfmpeg,
 });
 const progress = new ProgressStore(config.dataDir);
 const profiles = new Profiles(config.dataDir);
@@ -666,6 +667,8 @@ async function uniquePath(dir, base, ext, keep = '') {
 async function renameSidecars(item, newBase) {
   const oldBase = item.name.replace(/\.[^.]+$/, '');
   for (const sub of item.subs) {
+    // 内嵌字幕和用户上传的字幕不跟着视频文件名走
+    if (sub.source !== 'sidecar' || !sub.absPath) continue;
     const name = path.basename(sub.absPath);
     if (!name.toLowerCase().startsWith(oldBase.toLowerCase())) continue;
     const rest = name.slice(oldBase.length);
@@ -1206,8 +1209,8 @@ async function clipSubtitleVtt(item, sub) {
     for (const m of sub.map.filter((x) => x.segmentIndex === k)) {
       const source = library.get(m.itemId);
       const sourceSub = source?.subs[m.subIndex];
-      if (!sourceSub?.absPath) continue;
-      const raw = await toVttText(sourceSub.absPath, config.cacheDir);
+      if (!source || !sourceSub) continue;
+      const raw = await subtitleVtt(source, sourceSub);
       const sliced = sliceVtt(raw, start, end).replace(/^\uFEFF?WEBVTT[^\n]*\n+/, '');
       if (!sliced.trim()) continue;
       chunks.push(shiftVtt(sliced, cum));
@@ -1219,6 +1222,18 @@ async function clipSubtitleVtt(item, sub) {
   await fsp.mkdir(cacheDir, { recursive: true });
   await fsp.writeFile(cacheFile, vtt, 'utf8');
   return vtt;
+}
+
+/**
+ * 统一取字幕文本：剪辑 → 拼接后的时间轴，内嵌 → 从容器里抽，其余 → 文件转 VTT
+ * @param {import('./library.mjs').MediaItem} item
+ * @param {import('./library.mjs').SubFile} sub
+ * @returns {Promise<string>}
+ */
+async function subtitleVtt(item, sub) {
+  if (item.source === 'clip') return clipSubtitleVtt(item, sub);
+  if (sub.source === 'embedded') return extractEmbeddedVtt(sub.absPath, sub.streamIndex ?? 0, config.cacheDir);
+  return toVttText(sub.absPath, config.cacheDir);
 }
 
 /**
@@ -1239,15 +1254,14 @@ async function apiSubs(req, res, url, parts) {
   if (item.source !== 'clip' && !haveFfmpeg && (sub.ext === '.ass' || sub.ext === '.ssa')) {
     return sendStatus(res, 503, 'ASS 字幕需要 ffmpeg 转换');
   }
+  if (sub.source === 'embedded' && !haveFfmpeg) return sendStatus(res, 503, '内嵌字幕需要 ffmpeg 抽取');
 
   const offsetRaw = Number(url.searchParams.get('offset') ?? '0');
   // 允许很大的负偏移：转码从第 N 秒开始时，字幕整体要往前推 N 秒
   const offset = Number.isFinite(offsetRaw) ? Math.max(-86_400, Math.min(86_400, offsetRaw)) : 0;
 
   try {
-    const base = item.source === 'clip'
-      ? await clipSubtitleVtt(item, sub)
-      : await toVttText(sub.absPath, config.cacheDir);
+    const base = await subtitleVtt(item, sub);
     const body = Buffer.from(shiftVtt(base, offset), 'utf8');
     res.writeHead(200, {
       'Content-Type': 'text/vtt; charset=utf-8',
@@ -1290,9 +1304,10 @@ async function apiTranscode(req, res) {
       start: Number(body?.start) || 0,
       quality: typeof body?.quality === 'string' ? body.quality : 'auto',
       mode: typeof body?.mode === 'string' ? body.mode : undefined,
+      audio: Number.isInteger(body?.audio) ? body.audio : undefined,
     });
     console.log(
-      `[transcode] ${session.sid} ${item.title} 起点=${session.start}s 方式=${session.mode} 编码器=${session.encoder}`,
+      `[transcode] ${session.sid} ${item.title} 起点=${session.start}s 方式=${session.mode} 音轨=${session.audio} 编码器=${session.encoder}`,
     );
     json(res, 200, { ok: true, ...session, duration: item.duration });
   } catch (err) {
@@ -1662,8 +1677,28 @@ function publicItem(item, slim = false, profile = 'default') {
       video: NATIVE_VIDEO.has(item.vcodec.toLowerCase()),
       audio: !item.acodec || NATIVE_AUDIO.has(item.acodec.toLowerCase()),
     },
-    subs: item.subs.map((s, i) => ({ i, key: s.key, label: s.label, lang: s.lang })),
+    subs: item.subs.map((s, i) => ({ i, key: s.key, label: s.label, lang: s.lang, kind: s.source })),
+    // 内嵌音轨：只有多于一条时才需要前端展示切换器
+    audios: (item.audioStreams ?? []).map((stream) => ({
+      i: stream.ordinal,
+      codec: stream.codec,
+      channels: stream.channels,
+      label: audioLabel(stream),
+      lang: stream.lang,
+    })),
   };
+}
+
+/**
+ * 音轨显示名：容器里的 title 优先，否则用语言 + 声道数
+ * @param {import('./ffmpeg.mjs').StreamInfo} stream
+ */
+function audioLabel(stream) {
+  const lang = languageLabel(stream.lang, '', '音轨');
+  const base = stream.title?.trim() || lang.label;
+  const channel = stream.channels === 1 ? '单声道' : stream.channels === 6 ? '5.1' : stream.channels === 8 ? '7.1' : stream.channels === 2 ? '立体声' : '';
+  const codec = stream.codec ? stream.codec.toUpperCase() : '';
+  return [base, channel, codec].filter(Boolean).join(' · ');
 }
 
 /**

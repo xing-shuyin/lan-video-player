@@ -148,6 +148,8 @@ const state = {
   /** HLS 时间轴原点：转码后的 video.currentTime=0 对应源文件的第几秒 */
   baseTime: 0,
   quality: 'auto',
+  /** 选中的内嵌音轨序号（0 = 默认音轨；>0 时必须转码） */
+  audio: 0,
   /** 下一次就绪后要落的播放位置（展示时间轴） */
   /** @type {number|null} */
   pendingLanding: null,
@@ -256,8 +258,13 @@ function renderMeta() {
   if (res) bits.push(res);
   if (item.size) bits.push(fmtSize(item.size));
   if (item.vcodec) bits.push(item.vcodec.toUpperCase());
+  const audioCount = item.audios?.length ?? 0;
+  if (audioCount > 1) {
+    const now = currentAudioLabel();
+    bits.push(now ? `音轨 ${now}` : `${audioCount} 条音轨`);
+  }
   const subCount = item.subs?.length ?? 0;
-  if (subCount) bits.push(`${subCount} 条外挂字幕`);
+  if (subCount) bits.push(`${subCount} 条字幕`);
   if (item.playback !== 'ok' && state.mode === 'native') bits.push('编码兼容性未知');
   vmeta.textContent = bits.join(' · ');
 }
@@ -514,14 +521,14 @@ function loadHlsLib() {
 
 /**
  * 开启（或重开）一个转码会话并接到播放器上
- * @param {{start?: number, seekTo?: number|null, quality?: string, mode?: string, play?: boolean, reason?: string}} [opts]
+ * @param {{start?: number, seekTo?: number|null, quality?: string, mode?: string, audio?: number, play?: boolean, reason?: string}} [opts]
  */
 async function startTranscode(opts = {}) {
   const caps = state.caps;
   const item = state.item;
   if (!caps?.available || !item) throw new Error('转码不可用');
 
-  const { quality = state.quality, mode = undefined } = opts;
+  const { quality = state.quality, mode = undefined, audio = state.audio } = opts;
   const start = Math.max(0, opts.start ?? 0);
   const play = opts.play ?? !video.paused;
   const token = ++state.hlsToken;
@@ -532,7 +539,7 @@ async function startTranscode(opts = {}) {
   /** @type {any} */
   let res;
   try {
-    res = await postJSON('/api/transcode', { id: item.id, start, quality, mode });
+    res = await postJSON('/api/transcode', { id: item.id, start, quality, mode, audio });
   } catch (err) {
     hideLoading();
     throw err;
@@ -548,6 +555,7 @@ async function startTranscode(opts = {}) {
   state.mode = 'hls';
   state.baseTime = res.start ?? start;
   state.quality = res.quality ?? quality;
+  state.audio = Number.isInteger(res.audio) ? res.audio : audio;
   state.pendingLanding = opts.seekTo ?? res.start ?? start;
   state.autoPlay = play;
 
@@ -649,6 +657,7 @@ async function restartTranscodeAt(target) {
       seekTo: target,
       quality: state.quality,
       mode: state.session?.mode,
+      audio: state.audio,
       play,
     });
   } catch (err) {
@@ -660,6 +669,11 @@ async function restartTranscodeAt(target) {
 function switchToNative() {
   const pos = uiPosition();
   const wasPlaying = !video.paused && !video.ended;
+  // 原文件直连只能播容器里的默认音轨，切换过音轨就回不去了
+  if (state.audio > 0) {
+    state.audio = 0;
+    toast('已切回原文件播放，音轨回到默认');
+  }
   destroyHls();
   if (state.session) {
     void stopSession(state.session.sid);
@@ -738,10 +752,26 @@ function renderQualityMenu() {
     return;
   }
   qualityBtn.hidden = false;
-  qualityBtn.classList.toggle('is-active', state.mode === 'hls');
+  qualityBtn.classList.toggle('is-active', state.mode === 'hls' || state.audio > 0);
+  const audioNow = currentAudioLabel();
   qualityBtn.title = state.mode === 'hls'
-    ? `转码播放中（${qualityLabel(state.quality)} · ${caps.encoder ?? ''}）`
-    : '画质 / 转码播放';
+    ? `转码播放中（${qualityLabel(state.quality)}${audioNow ? ` · ${audioNow}` : ''} · ${caps.encoder ?? ''}）`
+    : audioNow
+      ? `音轨：${audioNow}`
+      : '画质 / 转码播放';
+
+  const audios = state.item?.audios ?? [];
+  const audioSection = audios.length > 1
+    ? `<div class="menu-sep"></div>
+      <div class="menu-label">音轨</div>
+      ${audios
+        .map(
+          (a) => `<button class="menu-item" type="button" data-audio="${a.i}" role="menuitemradio" aria-checked="${a.i === state.audio}">
+            ${icon('check', 'check')}<span>${esc(a.label)}</span>
+          </button>`,
+        )
+        .join('')}`
+    : '';
 
   qualityMenu.innerHTML = `
     <div class="menu-label">播放方式</div>
@@ -755,6 +785,7 @@ function renderQualityMenu() {
         </button>`,
       )
       .join('')}
+    ${audioSection}
     <div class="menu-sep"></div>
     <div class="menu-row"><span class="lbl">编码器</span><span class="tnum">${esc(caps.encoder ?? '—')}${caps.hardware ? ' 硬件' : ' 软件'}</span></div>`;
 
@@ -772,6 +803,32 @@ function renderQualityMenu() {
       });
     });
   });
+  qualityMenu.querySelectorAll('[data-audio]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      closeMenus();
+      const audio = Number(btn.getAttribute('data-audio'));
+      if (audio === state.audio && state.mode === 'hls') return;
+      if (audio === 0 && state.mode === 'native') return;
+      // 直连播放无法切轨：选非默认音轨时必定走转码
+      const pos = uiPosition();
+      void startTranscode({
+        start: Math.max(0, pos - 0.75),
+        seekTo: pos,
+        quality: state.quality,
+        audio,
+        play: !video.paused,
+      }).catch((err) => {
+        toast(`切换音轨失败：${err instanceof Error ? err.message : err}`);
+      });
+    });
+  });
+}
+
+/** 当前音轨的显示名（只有多轨时才需要展示） */
+function currentAudioLabel() {
+  const audios = state.item?.audios ?? [];
+  if (audios.length <= 1) return '';
+  return audios.find((a) => a.i === state.audio)?.label ?? '';
 }
 
 /* ────────────────────────────── 事件绑定 ────────────────────────────── */

@@ -5,7 +5,8 @@ import { watch } from 'node:fs';
 import { sha1, Pool } from './util.mjs';
 import { probe } from './ffmpeg.mjs';
 import { parseEntry } from './title.mjs';
-import { inferLanguage, SUB_EXTS } from './subtitles.mjs';
+import { inferLanguage, SUB_EXTS, languageLabel } from './subtitles.mjs';
+import { TEXT_SUB_CODECS } from './ffmpeg.mjs';
 import { playbackHint } from './thumbs.mjs';
 
 /**
@@ -35,8 +36,12 @@ const SKIP_DIRS = new Set([
  * @property {string} ext
  * @property {string} key 稳定标识（目录外挂 vs 用户上传）
  * @property {'sidecar'|'local'|'embedded'|'clip'} source
+ * @property {number} [streamIndex] 内嵌字幕：-map 0:s:N 里的 N
  * @property {Array<{segmentIndex: number, itemId: string, subIndex: number}>} [map] 仅剪辑字幕：按段的源字幕映射
  */
+
+/** 内嵌轨道信息的缓存版本：改探测字段时递增，旧缓存会自动重探 */
+const STREAMS_VERSION = 1;
 
 /**
  * @typedef {object} MediaItem
@@ -59,12 +64,14 @@ const SKIP_DIRS = new Set([
  * @property {string} vcodec
  * @property {string} acodec
  * @property {number} fps
+ * @property {import('./ffmpeg.mjs').StreamInfo[]} audioStreams 内嵌音轨（含语言/声道）
+ * @property {import('./ffmpeg.mjs').StreamInfo[]} subStreams 内嵌字幕轨（含位图字幕，仅用于提示）
  * @property {'ok'|'maybe'|'no'} playback
  * @property {'library'|'vault'|'clip'} source 来自扫描目录、保险箱还是剪辑
  * @property {SubFile[]} subs
  */
 
-/** @typedef {{ size: number, mtime: number, duration: number, width: number, height: number, vcodec: string, acodec: string, fps?: number }} MetaEntry */
+/** @typedef {{ size: number, mtime: number, duration: number, width: number, height: number, vcodec: string, acodec: string, fps?: number, streams?: { v: number, audio: import('./ffmpeg.mjs').StreamInfo[], subs: import('./ffmpeg.mjs').StreamInfo[] } }} MetaEntry */
 
 export class Library {
   /** @type {Array<{name:string,path:string}>} */
@@ -98,9 +105,11 @@ export class Library {
   #watchStarted = false;
   /** @type {boolean} */
   #watchEnabled;
+  /** @type {boolean} 没有 ffmpeg 时内嵌字幕抽不出来，就不要列在菜单里 */
+  #embeddedSubs;
 
   /**
-   * @param {{ roots: Array<{name:string,path:string}>, dataDir: string, probeConcurrency?: number, vaultProvider?: () => Array<{id: string, absPath: string, name: string, ext: string, size: number, mtime: number}>, localSubsProvider?: (itemId: string) => Array<{absPath: string, label: string, lang: string, ext: string, key: string, source: 'local'}>, watchFs?: boolean }} config
+   * @param {{ roots: Array<{name:string,path:string}>, dataDir: string, probeConcurrency?: number, vaultProvider?: () => Array<{id: string, absPath: string, name: string, ext: string, size: number, mtime: number}>, localSubsProvider?: (itemId: string) => Array<{absPath: string, label: string, lang: string, ext: string, key: string, source: 'local'}>, watchFs?: boolean, embeddedSubs?: boolean }} config
    */
   constructor(config) {
     this.#roots = config.roots;
@@ -110,6 +119,7 @@ export class Library {
     this.#vaultProvider = config.vaultProvider ?? (() => []);
     this.#localSubsProvider = config.localSubsProvider ?? (() => []);
     this.#watchEnabled = config.watchFs !== false;
+    this.#embeddedSubs = config.embeddedSubs !== false;
   }
 
   /**
@@ -312,7 +322,8 @@ export class Library {
     /** @type {MetaEntry} */
     let meta = { size: stat.size, mtime: Math.floor(stat.mtimeMs), duration: 0, width: 0, height: 0, vcodec: '', acodec: '', fps: 0 };
     const cached = this.#meta.get(metaKey);
-    if (cached && cached.size === stat.size && cached.mtime === Math.floor(stat.mtimeMs)) {
+    // streams 是后加的字段：旧缓存没有它，必须重新探测才能拿到内嵌音轨/字幕
+    if (cached && cached.size === stat.size && cached.mtime === Math.floor(stat.mtimeMs) && cached.streams?.v === STREAMS_VERSION) {
       meta = cached;
     } else {
       try {
@@ -326,10 +337,11 @@ export class Library {
           vcodec: probed.vcodec,
           acodec: probed.acodec,
           fps: probed.fps,
+          streams: { v: STREAMS_VERSION, audio: probed.audioStreams, subs: probed.subStreams },
         };
       } catch {
         // 探测失败（损坏文件/编码怪）时仍要出现在列表里，只是没有时长
-        meta = { ...meta, duration: 0 };
+        meta = { ...meta, duration: 0, streams: { v: STREAMS_VERSION, audio: [], subs: [] } };
       }
       this.#meta.set(metaKey, meta);
     }
@@ -359,6 +371,23 @@ export class Library {
     // 用户手动挂的字幕永远排在外挂字幕后面：下标会变，但前端记住的是 key
     for (const local of this.#localSubsProvider(id)) subs.push(local);
 
+    // 内嵌字幕轨（MKV 里的软字幕）：文本类可以直接抽成 VTT，位图类只能提示存在
+    for (const stream of this.#embeddedSubs ? (meta.streams?.subs ?? []) : []) {
+      if (!TEXT_SUB_CODECS.has(stream.codec)) continue;
+      const { label, lang } = languageLabel(stream.lang, stream.title, '内嵌字幕');
+      const n = (labelCount.get(label) ?? 0) + 1;
+      labelCount.set(label, n);
+      subs.push({
+        absPath: entry.absPath,
+        label: `${n > 1 ? `${label} ${n}` : label}（内嵌）`,
+        lang,
+        ext: `.${stream.codec}`,
+        key: `emb:${stream.ordinal}`,
+        source: /** @type {'embedded'} */ ('embedded'),
+        streamIndex: stream.ordinal,
+      });
+    }
+
     return {
       id,
       title: parsed.title,
@@ -381,6 +410,8 @@ export class Library {
       acodec: meta.acodec,
       playback: playbackHint(entry.ext, meta.vcodec, meta.acodec),
       source: entry.source ?? 'library',
+      audioStreams: meta.streams?.audio ?? [],
+      subStreams: meta.streams?.subs ?? [],
       subs,
     };
   }
