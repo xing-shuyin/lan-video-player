@@ -3,7 +3,9 @@
 /** @typedef {import('./types.js').ItemResponse} ItemResponse */
 
 import { icon, esc, fmtTime, fmtSize, epLabel, resolutionLabel, getJSON, postJSON, requestJSON, store } from './common.js';
+import { createToast, createHud, copyText } from './ui.js';
 import { createClipPanel } from './clip.js';
+import { mountBookmarksBar } from './bookmarks-bar.js';
 
 /**
  * @param {string} id
@@ -36,6 +38,8 @@ const fsBtn = $('fsBtn');
 const vtitle = $('vtitle');
 const vmeta = $('vmeta');
 const toasts = $('toasts');
+const toast = createToast(toasts);
+const hud = createHud(stage);
 const ends = $('ends');
 const endsTitle = $('endsTitle');
 const endsText = $('endsText');
@@ -136,6 +140,8 @@ const PLAY_MODES = /** @type {const} */ ([
 /* ────────────────────────────── 启动 ────────────────────────────── */
 
 void boot();
+// 播放页没有顶栏，所以只挂 ⌘K 面板（收藏条留给媒体库/保险箱/收藏页）
+void mountBookmarksBar({ bar: false });
 
 async function boot() {
   for (const node of document.querySelectorAll('[data-icon]')) {
@@ -1267,20 +1273,6 @@ function closeMenus() {
   for (const menu of [ccMenu, speedMenu, qualityMenu, moreMenu]) menu.hidden = true;
 }
 
-/** @param {string} message */
-function toast(message) {
-  const node = document.createElement('div');
-  node.className = 'toast';
-  node.textContent = message;
-  toasts.appendChild(node);
-  window.setTimeout(() => {
-    node.style.transition = 'opacity .25s, transform .25s';
-    node.style.opacity = '0';
-    node.style.transform = 'translateY(-6px)';
-    window.setTimeout(() => node.remove(), 260);
-  }, 2000);
-}
-
 function showFirstHint() {
   if (state.hinted || store.get('hintShown', false)) return;
   state.hinted = true;
@@ -1675,8 +1667,9 @@ function fail(title, detail) {
 
 /** @param {KeyboardEvent} ev */
 function onKeyDown(ev) {
-  const target = /** @type {HTMLElement} */ (ev.target);
-  if (target.matches('input, select, textarea')) return;
+  const target = ev.target;
+  // 事件目标可能是 document（合成事件 / 焦点丢失），先挡住再谈匹配
+  if (!(target instanceof HTMLElement) || target.matches('input, select, textarea')) return;
   if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
 
   switch (ev.key) {

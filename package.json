@@ -12,7 +12,9 @@
     "dev": "node --watch server/index.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "samples": "node scripts/make-samples.mjs",
-    "vendor:hls": "node scripts/vendor-hls.mjs"
+    "vendor:hls": "node scripts/vendor-hls.mjs",
+    "test": "node --test",
+    "check": "npm run typecheck && npm test"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
