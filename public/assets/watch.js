@@ -138,6 +138,10 @@ const state = {
   countdown: 0,
   /** @type {number|undefined} */ durationFixTimer: undefined,
   hinted: false,
+  /** 锁屏防误触：只留侧边栏的解锁按钮 */
+  locked: false,
+  /** 新页面第一次就绪时自动开播 */
+  expectAutoplay: false,
 
   // ── 转码相关 ──
   /** @type {{available: boolean, encoder: string|null, hardware: boolean, qualities: Array<{value: string, label: string}>}|null} */
@@ -190,6 +194,11 @@ void boot();
 void mountBookmarksBar({ bar: false });
 
 async function boot() {
+  console.info('[player] ui rev 20261117f: side rail + lock + autoplay + seamless next');
+  layoutControls();
+  const mq = window.matchMedia('(max-width: 720px)');
+  if (typeof mq.addEventListener === 'function') mq.addEventListener('change', layoutControls);
+  else if (typeof mq.addListener === 'function') mq.addListener(layoutControls);
   for (const node of document.querySelectorAll('[data-icon]')) {
     setIcon(node, node.getAttribute('data-icon') ?? 'play');
   }
@@ -220,6 +229,9 @@ async function boot() {
   applyPlayMode();
   renderQualityMenu();
   void loadQueue();
+
+  // 打开即播：新页面无条件尝试自动开播（被浏览器拦截则静默失败，点一下即可）
+  state.expectAutoplay = true;
 
   // 容器/音频/编码铁定解不了的，直接走转码，省一次失败的加载
   if (shouldTranscodeFirst()) {
@@ -401,9 +413,10 @@ function onMetadata() {
   // 字幕必须在 video 有 src 之后挂，否则 Chrome 会丢掉 cues
   if (state.subIndex >= 0) applySubtitle();
 
-  // 切回原文件时如果之前在播，就接着播（否则看门狗也无从判断画面到底行不行）
-  if (state.autoPlay) {
+  // 切源/切画质时保持原来的播/停状态；新打开的页面无条件尝试开播
+  if (state.autoPlay || state.expectAutoplay) {
     state.autoPlay = false;
+    state.expectAutoplay = false;
     attemptPlay();
     return;
   }
@@ -645,9 +658,10 @@ async function attachHls(playlist) {
 function onHlsReady() {
   state.switchPos = null;
   const target = state.pendingLanding;
-  const play = state.autoPlay;
+  const play = state.autoPlay || state.expectAutoplay;
   state.pendingLanding = null;
   state.autoPlay = false;
+  state.expectAutoplay = false;
 
   hideLoading();
   if (target != null) {
@@ -1009,6 +1023,7 @@ function bindGlobalEvents() {
   playBtn.addEventListener('click', togglePlay);
   bigPlay.addEventListener('click', togglePlay);
   video.addEventListener('click', () => {
+    if (state.locked) return;
     if (state.dragging) return;
     if (state.suppressClick) {
       state.suppressClick = false;
@@ -1044,6 +1059,7 @@ function bindGlobalEvents() {
     void uploadSubtitle(file);
   });
 
+  $('lockBtn').addEventListener('click', () => setLocked(!state.locked));
   $('clipBtn').addEventListener('click', () => {
     if (state.item?.source === 'clip') {
       toast('剪辑里不能再剪，先打开原片');
@@ -1101,7 +1117,9 @@ function bindGlobalEvents() {
   for (const ev of /** @type {const} */ (['pointermove', 'pointerdown', 'touchstart', 'keydown'])) {
     stage.addEventListener(ev, poke, { passive: true });
   }
-  stage.addEventListener('pointerleave', () => {
+  stage.addEventListener('pointerleave', (ev) => {
+    // 触屏上手指抬起就会触发 pointerleave：这里收起的话，点一下刚亮出来就灭掉
+    if (ev.pointerType !== 'mouse') return;
     if (!video.paused) stage.classList.add('is-idle');
   });
 
@@ -1441,8 +1459,18 @@ function bindGestures() {
   // 捕获阶段先记一笔：poke 也监听 pointerdown/touchstart，晚一步就读不到「本来是不是收起的」了
   stage.addEventListener(
     'pointerdown',
-    () => {
+    (ev) => {
       state.idleAtDown = stage.classList.contains('is-idle');
+      // 点到了按钮/菜单/面板：取消待定的“单击收起”。
+      // 否则在视频上点一下（300ms 后收起）再马上点按钮，按钮点中了、控制层却随后收起，看起来就像“点一下立马隐藏了”
+      const target = /** @type {HTMLElement} */ (ev.target);
+      if (target.closest?.('.controls, .titlebar, .side-actions, .menu, .clip-panel, .ends, .error-panel, dialog, .big-play')) {
+        if (state.tapTimer) {
+          window.clearTimeout(state.tapTimer);
+          state.tapTimer = undefined;
+        }
+        state.lastTapAt = 0;
+      }
     },
     { capture: true, passive: true },
   );
@@ -1453,7 +1481,7 @@ function bindGestures() {
       if (ev.pointerType !== 'touch') return;
       const target = /** @type {HTMLElement} */ (ev.target);
       if (
-        target.closest('.controls, .titlebar, .menu, .menu-anchor, .ends, .error-panel, .clip-panel, dialog, .big-play, .player-loading')
+        target.closest('.controls, .titlebar, .side-actions, .menu, .menu-anchor, .ends, .error-panel, .clip-panel, dialog, .big-play, .player-loading')
       ) {
         return;
       }
@@ -1477,6 +1505,7 @@ function bindGestures() {
         rateBeforeLongPress = video.playbackRate;
         video.playbackRate = 2;
         state.longPress = true;
+        poke();
         hud.show({ icon: icon('forward'), text: '2× 倍速', sub: '松开恢复' }, 60_000);
       }, 500);
     },
@@ -1537,6 +1566,10 @@ function bindGestures() {
 
   /** @param {PointerEvent} ev */
   const finish = (ev) => {
+    if (state.locked) {
+      g = null;
+      return;
+    }
     if (!g || ev.pointerId !== g.id) return;
     if (longPress) {
       window.clearTimeout(longPress);
@@ -1558,8 +1591,8 @@ function bindGestures() {
     const wasLong = state.longPress;
 
     if (!moved && !wasLong) {
-      // 手机端：单击 = 桌面把鼠标移到画面上（展开控制层），双击 = 暂停/播放。
-      // 先把控制层亮出来，再等 300ms 确认没有第二下才收起：这样单击无延迟，双击也不会闪一下。
+      // 手机端：单击切换控制层（点一下显示、再点一下隐藏，不自动收起），双击 = 暂停/播放。
+      // 显示中的单击要等 300ms 确认没有第二下才收起：这样单击收起不闪烁，双击也不会误收。
       const now = performance.now();
       const lastAt = state.lastTapAt;
       state.lastTapAt = now;
@@ -1571,10 +1604,12 @@ function bindGestures() {
           state.tapTimer = undefined;
         }
         suppressNextClick();
+        // 双击后把控制层保持显示：刚暂停/播放完，用户往往接着就要点下一集/剪辑
+        poke();
         togglePlay();
         hud.show({ icon: icon(video.paused ? 'pause' : 'play'), text: video.paused ? '暂停' : '播放' }, 700);
       } else if (g.wasIdle) {
-        // 本来就是收起的：单击只是把它亮出来（桌面鼠标悬停的效果），不再自动收
+        // 控制层收起时：单击立刻亮出来，静置几秒后自动收起
         poke();
       } else if (!video.paused) {
         state.tapTimer = window.setTimeout(() => {
@@ -1653,11 +1688,55 @@ function nudge(delta) {
   updateProgressUI();
 }
 
-function toggleFullscreen() {
+async function toggleFullscreen() {
   if (document.fullscreenElement) {
-    void document.exitFullscreen();
+    try {
+      await document.exitFullscreen();
+    } catch {
+      /* 忽略 */
+    }
+    unlockOrientation();
+    return;
+  }
+  // iPhone Safari 不支持对 div 全屏：退回视频自身的全屏接口，否则按钮点了没反应
+  const anyVideo = /** @type {any} */ (video);
+  if (typeof stage.requestFullscreen !== 'function' && typeof anyVideo.webkitEnterFullscreen === 'function') {
+    try {
+      anyVideo.webkitEnterFullscreen();
+    } catch {
+      toast('当前浏览器不允许全屏');
+    }
+    return;
+  }
+  const target = typeof stage.requestFullscreen === 'function' ? stage : video;
+  if (typeof target.requestFullscreen === 'function') {
+    try {
+      await target.requestFullscreen();
+      await lockLandscape();
+    } catch {
+      toast('当前浏览器不允许全屏');
+    }
   } else {
-    void stage.requestFullscreen?.().catch(() => toast('当前浏览器不允许全屏'));
+    toast('当前浏览器不允许全屏');
+  }
+}
+
+/** 进全屏后锁横屏：只在手机/平板上试，桌面不管 */
+async function lockLandscape() {
+  try {
+    if (isTouchUI() && typeof screen.orientation?.lock === 'function') {
+      await screen.orientation.lock('landscape');
+    }
+  } catch {
+    /* 不支持就保持原方向全屏，不打扰 */
+  }
+}
+
+function unlockOrientation() {
+  try {
+    screen.orientation?.unlock?.();
+  } catch {
+    /* 忽略 */
   }
 }
 
@@ -2080,7 +2159,7 @@ function showFirstHint() {
     const touch = window.matchMedia?.('(hover: none)').matches;
     toast(
       touch
-        ? '双击暂停/播放 · 单击显示控制层 · 左右滑快进 · 上下滑音量/亮度 · 长按 2×'
+        ? '单击显示 / 隐藏按钮 · 双击暂停/播放 · 左右滑快进 · 上下滑音量/亮度 · 长按 2× · 右侧栏可锁屏'
         : '空格 播放/暂停 · ← → 快进 · F 全屏 · C 字幕 · ? 快捷键',
     );
   }, 1400);
@@ -2088,12 +2167,23 @@ function showFirstHint() {
 
 /** 显示控件并重置自动隐藏计时 */
 function poke() {
+  if (state.locked) return;
   stage.classList.remove('is-idle');
   if (state.idleTimer) window.clearTimeout(state.idleTimer);
-  if (!video.paused) {
+  // 触屏设备不自动收起：点一下显示、再点一下隐藏。自动收起在手机上总跟手势打架
+  if (!video.paused && !isTouchUI()) {
     state.idleTimer = window.setTimeout(() => {
       if (!video.paused && ccMenu.hidden && speedMenu.hidden && qualityMenu.hidden && ends.hidden) stage.classList.add('is-idle');
     }, IDLE_MS);
+  }
+}
+
+/** 是否触屏为主的设备（手机/平板）：控制层不自动收起，手指离开也不收 */
+function isTouchUI() {
+  try {
+    return window.matchMedia?.('(hover: none)').matches ?? false;
+  } catch {
+    return false;
   }
 }
 
@@ -2102,6 +2192,7 @@ function poke() {
  * 暂停时不收起——控制层里的播放键是唯一入口，藏起来会让人以为卡住了。
  */
 function toggleControls() {
+  if (state.locked) return;
   if (stage.classList.contains('is-idle')) {
     poke();
     return;
@@ -2110,6 +2201,41 @@ function toggleControls() {
   if (state.idleTimer) window.clearTimeout(state.idleTimer);
   closeMenus();
   stage.classList.add('is-idle');
+}
+
+/** 窄屏时把锁定/全屏/剪辑/画中画搬到右侧边栏：底栏只留播放相关，一屏放下 */
+function layoutControls() {
+  const narrow = window.matchMedia('(max-width: 720px)').matches;
+  const bar = /** @type {HTMLElement} */ ($('sideActions'));
+  const row = /** @type {HTMLElement} */ ($('ctrlRow'));
+  // 侧边栏从上到下：锁定、全屏、剪辑、画中画；回到底栏时恢复原顺序
+  const order = narrow ? ['lockBtn', 'fsBtn', 'clipBtn', 'pipBtn'] : ['clipBtn', 'pipBtn', 'fsBtn', 'lockBtn'];
+  for (const id of order) {
+    const btn = /** @type {HTMLElement} */ ($(id));
+    const home = narrow ? bar : row;
+    if (btn.parentElement !== home) home.append(btn);
+  }
+}
+
+/** 锁屏防误触：锁定时只留侧边栏的解锁按钮，手势和点击全部忽略 */
+function setLocked(locked) {
+  state.locked = locked;
+  stage.classList.toggle('is-locked', locked);
+  if (locked) {
+    closeMenus();
+    if (state.tapTimer) {
+      window.clearTimeout(state.tapTimer);
+      state.tapTimer = undefined;
+    }
+    state.lastTapAt = 0;
+  } else {
+    poke();
+  }
+  const btn = /** @type {HTMLElement} */ ($('lockBtn'));
+  setIcon(btn, locked ? 'unlock' : 'lock');
+  btn.classList.toggle('is-active', locked);
+  btn.title = locked ? '解锁屏幕' : '锁定屏幕（防误触）';
+  if (locked) toast('已锁定：点右侧按钮解锁');
 }
 
 /* ────────────────────────────── 图标状态 ────────────────────────────── */
@@ -2138,6 +2264,8 @@ function updateVolumeIcon() {
 
 function updateFullscreenIcon() {
   setIcon(fsBtn, document.fullscreenElement ? 'fullscreen-exit' : 'fullscreen');
+  // 用户用系统手势退出全屏时，这里顺手解掉横屏锁定
+  if (!document.fullscreenElement) unlockOrientation();
 }
 
 /* ────────────────────────────── 进度记忆 ────────────────────────────── */
@@ -2355,42 +2483,19 @@ async function onEnded() {
   }
 
   const next = pickNext();
-  const continues = Boolean(next && state.item && seriesKeyOf(next) && seriesKeyOf(next) === seriesKeyOf(state.item));
-  // 列表循环 / 随机：不管是不是连集，都自动往下走
-  const auto = Boolean(next) && (continues || state.playMode === 'repeat-all' || state.playMode === 'shuffle');
+  // 锁定时播完先解锁，否则结束页点不了
+  if (state.locked) setLocked(false);
+  // 无缝连播：有下一集就直接跳，不弹结束页等倒计时
+  if (next) {
+    navigate(next);
+    return;
+  }
 
   endsTitle.textContent = '播放结束';
-  if (next) {
-    endsText.textContent = continues
-      ? `下一集：${next.episode != null ? epLabel(next.season, next.episode) : ''} ${next.title}`
-      : `下一个：${next.title}`;
-    endsNext.hidden = false;
-    endsNext.href = `/watch/${next.id}`;
-    endsNext.innerHTML = `${icon('next')}<span>${continues ? '下一集' : '下一个'}</span>`;
-  } else {
-    endsText.textContent = state.playMode === 'shuffle' ? '没有别的视频了。' : '这是媒体库里的最后一个视频。';
-    endsNext.hidden = true;
-  }
+  endsText.textContent = state.playMode === 'shuffle' ? '没有别的视频了。' : '这是媒体库里的最后一个视频。';
+  endsNext.hidden = true;
   ends.hidden = false;
   hideAutoNextCountdown();
-
-  if (auto && next) {
-    state.countdown = 8;
-    renderCountdown();
-    // 任何交互都会取消自动播放
-    const cancel = () => hideAutoNextCountdown();
-    ends.addEventListener('pointerdown', cancel, { once: true });
-    document.addEventListener('keydown', cancel, { once: true });
-    state.autoNextTimer = window.setInterval(() => {
-      state.countdown -= 1;
-      if (state.countdown <= 0) {
-        hideAutoNextCountdown();
-        location.href = `/watch/${next.id}`;
-        return;
-      }
-      renderCountdown();
-    }, 1000);
-  }
 }
 
 function renderCountdown() {

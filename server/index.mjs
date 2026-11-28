@@ -5,7 +5,7 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import fsp from 'node:fs/promises';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, rmSync } from 'node:fs';
 import { once } from 'node:events';
 import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
@@ -32,12 +32,17 @@ import { Auth } from './auth.mjs';
 import { qrSvg } from './qr.mjs';
 import { writeJsonAtomic } from './datastore.mjs';
 import { loadTls, describeCert } from './tls.mjs';
-import { NjavIndex } from './njav.mjs';
-import { createNjavApi } from './njav-api.mjs';
 
 const PUBLIC_DIR = path.join(PROJECT_ROOT, 'public');
 
 const config = await loadConfig();
+
+// ── 单实例锁 ──────────────────────────────────────────────────
+// listenWithFallback 在端口被占时会悄悄顺延到 8081/8082 继续跑，多开几份也不报错；
+// 但每份实例都各自扫描媒体库、自动收纳同一个 Downloads 目录、整体覆写同一份
+// vault/manifest.json——后写的那份会把前一份的条目覆盖掉（文件搬进保险箱却查不到就是这么来的）。
+// 所以在做任何有副作用的事之前，先抢到 .data/server.lock。
+const instanceLock = await acquireInstanceLock(config.dataDir);
 
 // ── 外部依赖检查 ───────────────────────────────────────────────
 const haveFfmpeg = await hasBinary('ffmpeg');
@@ -115,11 +120,6 @@ function scheduleRescan() {
 const bookmarks = new Bookmarks({ dataDir: config.dataDir, cacheDir: config.cacheDir });
 await bookmarks.load();
 console.log(`[bookmarks] 收藏 ${bookmarks.list().length} 条`);
-
-// 在线片源：索引只在需要时读，空文件也能启动
-const njavIndex = await new NjavIndex().load();
-const njavApi = createNjavApi(njavIndex);
-if (njavIndex.size) console.log(`[njav] 在线片源索引 ${njavIndex.size} 条（${njavIndex.sourceList().length} 个来源）`);
 
 await progress.load();
 await profiles.load();
@@ -200,6 +200,7 @@ async function handle(req, res) {
     return res.end(JSON.stringify({ ok: true }));
   }
   if (pathname === '/api/auth/pin' && method === 'POST') return apiSetPin(req, res);
+  if (pathname === '/api/auth/token' && method === 'POST') return apiSetToken(req, res);
   if (pathname === '/api/upload' && method === 'PUT') return apiUpload(req, res, url);
   if (pathname === '/api/qr.svg' && method === 'GET') return apiQr(res, url);
   if (pathname === '/api/share' && method === 'POST') return apiShare(req, res);
@@ -245,13 +246,6 @@ async function handle(req, res) {
   }
   if (pathname === '/api/favicon') return apiFavicon(req, res, url);
 
-  // 在线片源
-  if (pathname === '/api/njav/status') return njavApi.status(res);
-  if (pathname === '/api/njav/search') return njavApi.search(res, url);
-  if (pathname === '/api/njav/stream') return njavApi.stream(res, url);
-  if (pathname === '/api/njav/index' && method === 'POST') return njavApi.indexStart(req, res);
-  if (pathname === '/api/njav/job') return njavApi.job(res);
-  if (pathname === '/njav/hls') return njavApi.hls(req, res, url);
   if (pathname.startsWith('/api/item/')) {
     const rest = pathname.slice('/api/item/'.length);
     const slash = rest.indexOf('/');
@@ -372,9 +366,6 @@ function needsAdmin(method, pathname) {
       pathname.startsWith('/api/vault') ||
       pathname.startsWith('/api/fs/') ||
       pathname.startsWith('/api/bookmarks') ||
-      // 在线片源会拿服务端 IP 去请求外部站点，不给访客白嫖
-      pathname.startsWith('/api/njav') ||
-      pathname.startsWith('/njav/hls') ||
       pathname === '/api/export'
     );
   }
@@ -421,6 +412,26 @@ async function apiSetPin(req, res) {
   try {
     await auth.setPin(String(body?.pin ?? ''));
     return json(res, 200, { ok: true, pin: auth.hasPin() });
+  } catch (err) {
+    return json(res, 400, { ok: false, error: errorText(err) });
+  }
+}
+
+/**
+ * 修改管理令牌：换掉 secret，旧令牌/分享链接/Cookie 同时失效，当前设备用新令牌重发 Cookie。
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
+async function apiSetToken(req, res) {
+  const body = await readJson(req, 4 * 1024);
+  try {
+    await auth.setToken(String(body?.token ?? ''));
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Set-Cookie': auth.cookieHeader(),
+      'Cache-Control': 'no-store',
+    });
+    return res.end(JSON.stringify({ ok: true }));
   } catch (err) {
     return json(res, 400, { ok: false, error: errorText(err) });
   }
@@ -680,7 +691,7 @@ function safeBaseName(value) {
   return value
     .replace(/\.(mp4|mkv|webm|mov|m4v|avi|ts|m2ts|flv|wmv|mpg|mpeg|rmvb|3gp|vob)$/i, '')
     .replace(/[\/:*?"<>|]/g, ' ')
-    .replace(/[ -]/g, '')
+    .replace(/[\u0000-\u001f]/g, '')
     .replace(/\s+/g, ' ')
     .replace(/^[.\s]+|[.\s]+$/g, '')
     .slice(0, 80)
@@ -790,6 +801,7 @@ async function apiItemRename(req, res, id) {
     if (target.toLowerCase() !== item.absPath.toLowerCase()) {
       await fsp.rename(item.absPath, target);
       await renameSidecars(item, path.basename(target).replace(/\.[^.]+$/, ''));
+      await thumbs.renameSidecar(item.absPath, target).catch(() => {});
     }
 
     const newId = idForPath(target);
@@ -832,6 +844,7 @@ async function apiItemDelete(res, id) {
 
     progress.removeItem(id);
     await thumbs.forget(id);
+    await thumbs.forgetSidecar(item.absPath).catch(() => {});
     await localsubs.forget(id);
     const touched = await clips.dropItem(id);
     await library.startScan();
@@ -1145,7 +1158,7 @@ async function apiExport(req, res) {
   // 进度与剪辑是去抖写入的：导出前先把内存里的改动落盘，否则会导出一份旧数据
   await Promise.all([progress.flush(), clips.flush()]);
   /** @type {Record<string, unknown>} */
-  const bundle = { _v: 1, app: 'lan-video-player', exportedAt: new Date().toISOString() };
+  const bundle = { _v: 1, app: 'web-player', exportedAt: new Date().toISOString() };
   for (const [key, file] of Object.entries(EXPORT_FILES)) {
     try {
       bundle[key] = JSON.parse(await fsp.readFile(path.join(config.dataDir, file), 'utf8'));
@@ -1158,7 +1171,7 @@ async function apiExport(req, res) {
   res.writeHead(200, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': String(body.byteLength),
-    'Content-Disposition': `attachment; filename="lanplayer-backup-${stamp}.json"`,
+    'Content-Disposition': `attachment; filename="web-player-backup-${stamp}.json"`,
     'Cache-Control': 'no-store',
   });
   res.end(body);
@@ -1177,7 +1190,7 @@ async function apiImport(req, res) {
   } catch (err) {
     return json(res, 400, { ok: false, error: `备份文件读取失败：${errorText(err)}` });
   }
-  if (!bundle || bundle._v !== 1 || bundle.app !== 'lan-video-player') {
+  if (!bundle || bundle._v !== 1 || (bundle.app !== 'web-player' && bundle.app !== 'lan-video-player')) {
     return json(res, 400, { ok: false, error: '不是本服务导出的备份文件' });
   }
 
@@ -1752,6 +1765,15 @@ async function serveThumb(req, res, id) {
     }
   }
 
+  // 边车封面（视频旁 .webplayer/xxx.jpg）：跟着文件夹搬家，不需要 ffmpeg 也能直接 serving
+  if (item.source !== 'clip') {
+    const existing = await thumbs.existingPoster(item).catch(() => null);
+    if (existing) {
+      await serveFile(req, res, existing, 'image/jpeg', { cacheControl: 'public, max-age=604800, immutable' });
+      return;
+    }
+  }
+
   if (!thumbs.enabled) return sendStatus(res, 404, '缩略图不可用');
   try {
     // 剪辑的封面 = 第一段里的一帧
@@ -1812,8 +1834,6 @@ async function serveStatic(req, res, pathname) {
   else if (rel === 'vault' || rel.startsWith('vault/')) rel = 'vault.html';
   else if (rel === 'bookmarks' || rel.startsWith('bookmarks/')) rel = 'bookmarks.html';
   else if (rel === 'series' || rel.startsWith('series/')) rel = 'series.html';
-  else if (rel === 'njav-watch' || rel.startsWith('njav-watch/')) rel = 'njav-watch.html';
-  else if (rel === 'njav' || rel.startsWith('njav/')) rel = 'njav.html';
 
   const abs = path.resolve(PUBLIC_DIR, rel);
   if (abs !== PUBLIC_DIR && !abs.startsWith(PUBLIC_DIR + path.sep)) {
@@ -2034,6 +2054,9 @@ function printBanner(port, tls = null) {
     `    本机      ${scheme}://127.0.0.1:${mainPort}`,
     ...lan.map((a) => `    局域网    ${scheme}://${a.address}:${mainPort}   (${a.name})`),
   ];
+  if (config.lanDomain) {
+    lines.push(`    域名      ${scheme}://${config.lanDomain}:${mainPort}   （本机 hosts 已配，其他设备需配路由器 DNS）`);
+  }
   if (tls) {
     lines.push(
       '',
@@ -2077,6 +2100,71 @@ function lanAddresses() {
   return out;
 }
 
+// ── 单实例 ────────────────────────────────────────────────────
+
+/**
+ * 抢 dataDir/server.lock：已有活着的实例就提示并退出，上次没退干净留下的锁直接接管
+ * @param {string} dataDir
+ * @returns {Promise<string>} 锁文件路径
+ */
+async function acquireInstanceLock(dataDir) {
+  await fsp.mkdir(dataDir, { recursive: true });
+  const lockPath = path.join(dataDir, 'server.lock');
+  const payload = JSON.stringify({ pid: process.pid, port: config.port, startedAt: new Date().toISOString() }, null, 1);
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      // wx：只有文件不存在才写得进去，两个实例同时启动也只有一个能拿到
+      await fsp.writeFile(lockPath, payload, { encoding: 'utf8', flag: 'wx' });
+      return lockPath;
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EEXIST' || attempt > 0) throw err;
+      const holder = await readInstanceLock(lockPath);
+      if (holder && isProcessAlive(holder.pid)) {
+        const since = holder.startedAt || '未知时间';
+        console.error(`\n✗ 已经有一个实例在跑（PID ${holder.pid}，端口 ${holder.port || '?'}，启动于 ${since}）`);
+        console.error('  同时跑两份会互相覆盖保险箱清单、重复搬运同一个目录，所以这次不启动。');
+        console.error(`  确认要重启：先结束它（Windows: Stop-Process -Id ${holder.pid}），或删掉 ${lockPath} 再启动。\n`);
+        process.exit(1);
+      }
+      // 进程已经不在了（上次被强杀 / 崩溃）：接管这把锁
+      await fsp.rm(lockPath, { force: true }).catch(() => {});
+    }
+  }
+}
+
+/**
+ * @param {string} lockPath
+ * @returns {Promise<{pid: number, port: number, startedAt: string}|null>}
+ */
+async function readInstanceLock(lockPath) {
+  try {
+    const data = JSON.parse(await fsp.readFile(lockPath, 'utf8'));
+    return {
+      pid: Number.isInteger(data?.pid) ? data.pid : 0,
+      port: Number.isInteger(data?.port) ? data.port : 0,
+      startedAt: typeof data?.startedAt === 'string' ? data.startedAt : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {number} pid
+ * @returns {boolean}
+ */
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM：进程存在但属于别的用户/会话，同样算活着
+    return /** @type {NodeJS.ErrnoException} */ (err).code === 'EPERM';
+  }
+}
+
 // ── 退出前落盘 ────────────────────────────────────────────────
 let shuttingDown = false;
 for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM'])) {
@@ -2096,3 +2184,13 @@ for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM'])) {
     setTimeout(() => process.exit(0), 1500).unref();
   });
 }
+
+// 正常/信号退出都会走到这里（process.exit 也会触发 'exit'），别把锁留给下一次启动
+process.on('exit', () => {
+  if (!instanceLock) return;
+  try {
+    rmSync(instanceLock, { force: true });
+  } catch {
+    /* 目录可能已经不存在了 */
+  }
+});

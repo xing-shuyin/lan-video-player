@@ -1,5 +1,5 @@
 {
-  "name": "lan-video-player",
+  "name": "web-player",
   "version": "1.0.0",
   "private": true,
   "description": "局域网视频播放器：零运行时依赖的本地媒体服务器 + 网页播放器",
@@ -13,14 +13,13 @@
     "typecheck": "tsc -p tsconfig.json",
     "samples": "node scripts/make-samples.mjs",
     "vendor:hls": "node scripts/vendor-hls.mjs",
-    "njav": "node scripts/njav-list.mjs",
-    "njav:crawl": "node scripts/njav-crawler.mjs",
-    "njav:proxy": "node scripts/njav-proxy.mjs",
     "test": "node --test",
     "check": "npm run typecheck && npm test",
     "smoke": "node scripts/smoke.mjs",
     "verify": "npm run typecheck && npm test && npm run smoke",
-    "cert": "node scripts/gen-cert.mjs"
+    "cert": "node scripts/gen-cert.mjs",
+    "lan-setup": "node scripts/lan-setup.mjs",
+    "lan-dns": "node scripts/lan-dns.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

@@ -15,7 +15,7 @@ function req(headers = {}) {
   return /** @type {any} */ ({ headers });
 }
 
-test('首次启动生成 64 位令牌并持久化', async () => {
+test('首次启动生成 64 位随机令牌并持久化，可在界面修改', async () => {
   const dir = await tempDir();
   const auth = new Auth(dir);
   await auth.load();
@@ -24,6 +24,13 @@ test('首次启动生成 64 位令牌并持久化', async () => {
   const again = new Auth(dir);
   await again.load();
   assert.equal(again.token, auth.token);
+
+  await auth.setToken('NewToken123!');
+  assert.equal(auth.token, 'NewToken123!');
+  const reloaded = new Auth(dir);
+  await reloaded.load();
+  assert.equal(reloaded.token, 'NewToken123!');
+  await assert.rejects(() => auth.setToken('ab'), /4–128/);
 });
 
 test('令牌 / cookie / query 三种方式都能通过', async () => {

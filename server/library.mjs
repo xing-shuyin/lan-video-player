@@ -41,8 +41,12 @@ const SKIP_DIRS = new Set([
  * @property {Array<{segmentIndex: number, itemId: string, subIndex: number}>} [map] 仅剪辑字幕：按段的源字幕映射
  */
 
-/** 内嵌轨道信息的缓存版本：改探测字段时递增，旧缓存会自动重探 */
-const STREAMS_VERSION = 1;
+/**
+ * 内嵌轨道信息的缓存版本：改探测字段时递增，旧缓存会自动重探。
+ * v2：v1 的缓存可能是 ffprobe 被系统拦截时写下的（duration/width/codec 全 0），
+ * 这种“空元数据”必须重探，否则永远命中坏缓存。
+ */
+const STREAMS_VERSION = 2;
 
 /**
  * @typedef {object} MediaItem

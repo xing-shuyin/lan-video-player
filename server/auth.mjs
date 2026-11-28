@@ -47,11 +47,13 @@ export class Auth {
     const { data, changed } = /** @type {{ data: { _v: number, secret: string, pin: { salt: string, hash: string }|null }, changed: boolean }} */ (await readVersioned(this.#file, {
       version: 1,
       empty: () => ({ _v: 1, secret: '', pin: null }),
-      validate: (d) => typeof d.secret === 'string' || d.secret === '',
+      validate: (d) => typeof d.secret === 'string',
     }));
-    this.#secret = typeof data.secret === 'string' && data.secret.length >= 32 ? data.secret : randomBytes(32).toString('hex');
+    const saved = typeof data.secret === 'string' ? data.secret : '';
+    // 旧版本是 64 位随机串、新版本允许界面改成任意 4–128 位：已存的值照用，只有空才生成随机串
+    this.#secret = saved.length >= 4 ? saved : randomBytes(32).toString('hex');
     this.#pin = data.pin && typeof data.pin.hash === 'string' ? data.pin : null;
-    if (changed || !data.secret) await this.#save();
+    if (changed || !saved) await this.#save();
   }
 
   get token() {
@@ -101,6 +103,15 @@ export class Auth {
     const a = Buffer.from(hash);
     const b = Buffer.from(this.#pin.hash);
     return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  /** @param {string} token 新管理令牌（4–128 位，不能含空白） */
+  async setToken(token) {
+    const value = String(token ?? '').trim();
+    if (value.length < 4 || value.length > 128) throw new Error('管理令牌长度需要 4–128 位');
+    if (/\s/.test(value)) throw new Error('管理令牌不能包含空格或换行');
+    this.#secret = value;
+    await this.#save();
   }
 
   /** @param {string} pin 传空字符串表示关闭 PIN */

@@ -459,93 +459,6 @@ POST   /api/bookmarks/preview      新建时的标题/图标预览
 POST   /api/bookmarks/import       贴浏览器导出的 bookmarks.html
 ```
 
-## 在线片源（njav）
-
-把 njav 的列表页当成一个外部片源来用：抓片单、本地搜索、按需解析可播地址。
-**两种模式可选**，取决于你想要的“快”还是“新”。
-
-### 网页上直接用
-
-打开 `/njav`（顶栏的「在线」）。
-
-- **本地索引**：打字即搜，毫秒级出结果，不联网；**空着搜索框就是翻索引**（按收录时间倒序，刷新后直接就是片单）
-- **实时**：回车才发请求，现抓站内搜索页，结果最新
-- **抓取来源**：填一个分类 / 频道 / 搜索结果页，选「全部分页」就能整库搬进本地。大任务在服务端跑，可以关掉页面，回来看进度条——抓取中与抓完后列表会自己跟上，不用手动再搜
-- **点卡片直接播**：`/njav-watch?code=pbd-530`，自带清晰度切换（360p / 480p / 720p）和「上一部 / 下一部」
-- 影片卡片上的「复制播放地址」拿到的是**本机中转地址**，可以喂给局域网里的任何播放器
-
-这些接口默认要管理权限：搜索和取流会拿**这台机器的 IP** 去请求外部站点，不适合给访客白嫖。
-
-```
-GET  /api/njav/status                索引条数 + 已收录来源
-GET  /api/njav/search                q / mode=index|live / chinese=1 / source=<列表页URL>
-GET  /api/njav/stream?code=pbd-530   解析直链（10 分钟缓存）
-POST /api/njav/index                 启动抓取任务（all / pages / resume）
-GET  /api/njav/job                   任务进度（同一时刻只跑一个）
-GET  /njav/hls?u=…                   HLS 中转（只放行 surrit.com）
-```
-
-### 命令行
-
-```bash
-# ① 全量落地：把「合集」分类的所有分页抓到本地索引（可断点续抓）
-npm run njav -- index --source "https://njavtv.com/dm796/cn/genres/%E5%90%88%E9%9B%86" --all
-npm run njav -- index --source "<同一个 URL>" --pages 10 --resume   # 下次从第 11 页接着抓
-
-# ② 本地搜索：纯读索引，毫秒级，不发网络请求
-npm run njav -- search "丝袜" --mode index
-npm run njav -- search ppr-013 --mode index --json      # JSON 给前端/脚本用
-
-# ③ 实时搜索：现抓站内搜索页，永远最新，但不落盘
-npm run njav -- search "pbd" --mode live --pages 2
-
-# ④ 直接列某个分类前几页（不建索引）
-npm run njav -- list "https://njavtv.com/dm796/cn/genres/%E5%90%88%E9%9B%86" --pages 3
-
-# ⑤ 番号 -> 可播 m3u8（360p / 480p / 720p）
-npm run njav -- resolve pbd-530
-
-# 索引状态 / 已收录来源与进度
-npm run njav -- status
-```
-
-`--mode auto`（默认）会自己挑：本地索引非空就走本地，否则走实时。
-
-### 为什么直链得走代理
-
-真正的片源在 `surrit.com/<uuid>/playlist.m3u8`，但它**只认 `Referer: https://njavtv.com/`**，
-浏览器里改不了这个头，直连一律 403。列表页上的 UUID 也不是它（实测 403 `BucketPunish`），
-所以直链只能按需去详情页解析（每条 1 次请求，约 300ms），索引里不存。
-
-**服务跑着时不用额外开东西**：`/njav/hls?u=…` 就是内置中转，网页播放用的就是它。
-单独用命令行、不想起整个服务时，才需要那个独立代理：
-
-```bash
-npm run njav:proxy                      # 默认 127.0.0.1:18787
-# 拿能直接喂给播放器的地址
-curl "http://127.0.0.1:18787/play?code=pbd-530&format=json"
-# 或把已有 master 交给它中转（会自动改写 m3u8 里的分片地址）
-open "http://127.0.0.1:18787/hls?url=<encodeURIComponent(master)>"
-```
-
-两种中转都只放行 `surrit.com`，不会变成开放代理。
-
-### 能拿到什么 / 拿不到什么
-
-| 字段 | 来源 | 说明 |
-| --- | --- | --- |
-| 番号 / 标题 / 时长 | 列表页 | 一页约 12 条，站上「合集」共约 1466 页 |
-| 封面 / 预览 mp4 | `fourhoi.com/<番号>/…` | 规律固定，可直接用 |
-| 中文字幕标记 | 番号后缀 `-chinese-subtitle` | 列表页的中字标签是 JS 条件渲染，抓不到 |
-| 女优 | 仅标题里有时会出现 | 列表页不给独立字段，按女优找建议用站内搜索词 |
-| 直链 | 详情页 | 按需解析，见上 |
-
-数据存在 `.data/njav-index.json`（已在 `.gitignore` 里），坏了删掉重抓即可。
-
-> 抓取会伪装 `Referer` 走系统 `curl`：njavtv 的 Cloudflare 按 TLS 指纹判定，Node 原生 `fetch` 稳定 403。
-> 默认 3 并发 + 250ms 抖动，全量 1466 页大约十几分钟；别把并发开太大，容易被拦。
-> 内容版权归原站，这里只是把“翻页点开”变成“本地可搜”，请自己把握使用范围。
-
 ## 常见问题
 
 **为什么有的视频点了很久才开始播？**
@@ -615,8 +528,6 @@ server/
   qr.mjs          二维码 SVG（vendored qrcode-generator）
   tls.mjs         HTTPS 证书校验（SAN 覆盖、有效期）
   vault.mjs       文件保险箱（移动+隐藏、清单、监视目录）
-  njav.mjs        在线片源：列表解析、全量索引、实时抓取、直链解析
-  njav-api.mjs    在线片源的 HTTP 层：搜索、抓取任务、HLS 中转
   bookmarks.mjs   网站收藏（JSON 存储、抓标题与图标、书签 HTML 导入）
   fsbrowse.mjs    本地目录浏览（只列目录和视频）
 public/
@@ -625,13 +536,8 @@ public/
   series.html     剧集页（季标签 + 集列表）
   vault.html      文件保险箱
   bookmarks.html  收藏夹（分组 / 搜索 / 拖动排序 / 导入）
-  njav.html       在线片源（两种模式搜索 + 来源抓取）
-  njav-watch.html 在线播放（HLS 中转 + 清晰度切换）
   assets/         原生 JS，无构建步骤
 scripts/gen-cert.mjs  本地 CA + 服务器证书（调用 openssl）
-scripts/njav-list.mjs 在线片源 CLI（index / search / list / resolve / status）
-scripts/njav-crawler.mjs  批量解析直链
-scripts/njav-proxy.mjs    直链中转（伪装 Referer）
   vendor/         hls.js（按需加载，Apache-2.0）+ qrcode-generator（MIT）
 ```
 
@@ -650,8 +556,6 @@ scripts/njav-proxy.mjs    直链中转（伪装 Referer）
 - **标题解析**：剥离 `1080p`、`WEB-DL`、`x264-GROUP`、站点水印、中文发行标记，识别 `S01E02` / `第3集` / `- 12` 等写法。
 - **元数据缓存**：`.data/meta.json` 按 `路径+大小+修改时间` 命中，几千个文件的重扫是秒级；内嵌音轨/字幕信息带 `streams.v` 版本号，升级后旧缓存会自动重探一次。
 - **字幕自绘**：`<track mode="hidden">` + `cuechange` 渲染到自己的图层，字号和位置完全可控，不受浏览器默认字幕排版影响。
-- **在线片源走服务端中转**：直链需要 `Referer` 是源站，浏览器改不了这个头，所以 m3u8 交给服务端代取并改写分片地址；客户端全程只跟本机说话，顺带解决了跨域。中转只放行一个域名，不会变成开放代理。
-- **在线片源的两种模式共用一套解析**：`index` 与 `live` 只是“要不要落盘”的区别，列表页解析、去重、排序都是同一段代码；直链不入索引，点播时才解析并缓存 10 分钟。
 - **剪辑是"虚拟文件"而不是播放列表**：服务端现算 `moov`，`mdat` 由映射表指向原文件字节，播放器完全不知道自己播的是拼起来的。
 - **重排延迟统一加常量**：B 帧会让 PTS 早于后面的 DTS，虚拟轨道给整条轨道加一个固定的 `delay`，再用 `elst` 裁掉，避免 `ctts` 出现负数。
 - **剪点吸附 + 一致性校验**：只允许同 `configKey`（编码 + 分辨率 + 解码器配置）的片段走指针路线，其余自动切到重编码。
@@ -672,4 +576,4 @@ scripts/njav-proxy.mjs    直链中转（伪装 Referer）
 
 已经做完的：剧集聚合、剧集感知连播、观看档案、手机手势/锁屏控制、本地字幕上传、
 内嵌字幕抽取、多音轨切换、剪辑字幕与导出、浏览器上传、目录即时发现、管理令牌/PIN、
-扫码、分享链接、数据备份、回收站自动清理、在线片源（两种模式 + HLS 中转）。
+扫码、分享链接、数据备份、回收站自动清理。

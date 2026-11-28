@@ -31,6 +31,7 @@ const ICONS = /** @type {Record<string, string>} */ ({
   backward: '<path d="M4 11a8 8 0 1 1 2.4 6.3"/><path d="M4 4.5V11h6.2"/>',
   forward: '<path d="M20 11a8 8 0 1 0-2.4 6.3"/><path d="M20 4.5V11h-6.2"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/>',
+  key: '<circle cx="8" cy="15.5" r="4.5"/><path d="M11.2 12.3L20 3.5M16.5 7l3 3M13.5 10l2.2 2.2"/>',
   lock: '<rect x="4.5" y="10.5" width="15" height="9.5" rx="2.4"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"/>',
   unlock: '<rect x="4.5" y="10.5" width="15" height="9.5" rx="2.4"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 6.7-1.3"/>',
   share: '<circle cx="6" cy="12" r="2.4"/><circle cx="18" cy="6" r="2.4"/><circle cx="18" cy="18" r="2.4"/><path d="M8.2 10.9l7.6-3.7M8.2 13.1l7.6 3.7"/>',

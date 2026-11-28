@@ -16,3 +16,4 @@ Thumbs.db
 
 # 本地工具状态（agent 的启动命令等，不是项目内容）
 .pi/
+lada/

@@ -14,6 +14,8 @@ import { Pool, clamp } from './util.mjs';
 export class Thumbnails {
   /** @type {string} */
   #cacheDir;
+  /** 视频旁的边车目录名（以 . 开头，扫描时自动跳过，跟着视频文件夹一起搬家） */
+  static SIDECAR_DIR = '.webplayer';
   /** @type {number} */
   #width;
   /** @type {Pool} */
@@ -39,7 +41,41 @@ export class Thumbnails {
   }
 
   /**
-   * 条目改名后，把封面和预览帧挪到新 ID 名下（避免白等一次 ffmpeg）
+   * 边车封面：跟视频放同一目录的 .webplayer/ 下，文件名带上原视频全名以防同名不同扩展名撞车。
+   * 纯相对位置，不依赖绝对路径，整文件夹拷到任何电脑/盘符下都能直接命中。
+   * @param {string} absPath 视频绝对路径
+   * @returns {string|null}
+   */
+  sidecarPath(absPath) {
+    if (!absPath || typeof absPath !== 'string') return null;
+    return path.join(path.dirname(absPath), Thumbnails.SIDECAR_DIR, `${path.basename(absPath)}.jpg`);
+  }
+
+  /**
+   * 已存在的封面（边车优先，其次中央缓存），只读不生成：没有 ffmpeg 时也能直接 serving。
+   * @param {{ id: string, absPath?: string }} item
+   * @returns {Promise<string|null>}
+   */
+  async existingPoster(item) {
+    const side = item.absPath ? this.sidecarPath(item.absPath) : null;
+    if (side) {
+      try {
+        await fsp.access(side);
+        return side;
+      } catch { /* 边车缺失就看缓存 */ }
+    }
+    try {
+      const cached = this.posterPath(item);
+      await fsp.access(cached);
+      return cached;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 视频改名后，把封面和预览帧挪到新 ID 名下（避免白等一次 ffmpeg）
+   * 中央缓存按 id 改名；边车按文件名定位，调用方另行处理 renameSidecar。
    * @param {string} oldId
    * @param {string} newId
    */
@@ -74,15 +110,73 @@ export class Thumbnails {
   }
 
   /**
+   * 视频改名时边车跟着走：同目录 .webplayer/ 下老文件名 → 新文件名
+   * @param {string} oldAbs 改名前视频绝对路径
+   * @param {string} newAbs 改名后视频绝对路径
+   */
+  async renameSidecar(oldAbs, newAbs) {
+    const from = this.sidecarPath(oldAbs);
+    const to = this.sidecarPath(newAbs);
+    if (!from || !to || from === to) return;
+    try {
+      await fsp.mkdir(path.dirname(to), { recursive: true });
+      await fsp.rename(from, to);
+    } catch { /* 没有边车很正常 */ }
+  }
+
+  /**
+   * 视频删除时清掉它旁边的边车，删完顺手收掉空的 .webplayer/（有别的边车就留着）
+   * @param {string} absPath
+   */
+  async forgetSidecar(absPath) {
+    const side = this.sidecarPath(absPath);
+    if (!side) return;
+    await fsp.rm(side, { force: true }).catch(() => {});
+    try {
+      const dir = path.dirname(side);
+      if ((await fsp.readdir(dir)).length === 0) await fsp.rmdir(dir);
+    } catch { /* 非空或删不掉都不管 */ }
+  }
+
+  /**
    * 海报帧：取片长 18% 处（避开片头黑场），失败退化为 1 秒处
-   * @param {ThumbSource} item
+   * 优先写边车（跟着视频走，搬家不丢），只读盘/写失败时回退到中央缓存。
+   * @param {{ id: string, absPath: string, duration: number }} item
    * @returns {Promise<string>} 本地 jpg 路径
    */
   async poster(item) {
-    const out = this.posterPath(item);
-    return this.#ensure(out, () => {
-      const t = pickPosterTime(item.duration);
-      return this.#grab(item.absPath, t, this.#width, out);
+    const side = this.sidecarPath(item.absPath);
+    const cached = this.posterPath(item);
+    // 边车命中：直接用，不碰 ffmpeg
+    if (side) {
+      try {
+        await fsp.access(side);
+        return side;
+      } catch { /* 继续 */ }
+    }
+    // 中央缓存命中：顺手补一份边车，下次搬家就有；补不上也照常用缓存
+    try {
+      await fsp.access(cached);
+      if (side) {
+        try {
+          await fsp.mkdir(path.dirname(side), { recursive: true });
+          await fsp.copyFile(cached, side);
+          return side;
+        } catch { /* 只读盘等情况：用缓存 */ }
+      }
+      return cached;
+    } catch { /* 两边都没有，往下生成 */ }
+
+    const t = pickPosterTime(item.duration);
+    // 先试边车，失败（只读盘/无权限）再回退中央缓存
+    if (side) {
+      try {
+        return await this.#ensure(side, () => this.#grab(item.absPath, t, this.#width, side));
+      } catch { /* 回退缓存 */ }
+    }
+    return this.#ensure(cached, () => {
+      const tt = pickPosterTime(item.duration);
+      return this.#grab(item.absPath, tt, this.#width, cached);
     });
   }
 

@@ -6,7 +6,7 @@
 <title>播放中 · 局域网影院</title>
 <meta name="theme-color" content="#000000">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="/assets/app.css?v=20261117b">
 </head>
 <body class="player">
 <div class="stage" id="stage">
@@ -37,6 +37,8 @@
     </div>
   </div>
 
+  <div class="side-actions" id="sideActions"></div>
+
   <div class="center">
     <div class="spinner"></div>
     <button class="big-play" id="bigPlay" type="button" title="播放" data-icon="play" aria-label="播放"></button>
@@ -56,7 +58,7 @@
       </div>
     </div>
 
-    <div class="ctrl-row">
+    <div class="ctrl-row" id="ctrlRow">
       <button class="ctrl-btn" id="playBtn" type="button" title="播放 / 暂停（空格）" data-icon="play" aria-label="播放"></button>
       <button class="ctrl-btn" id="prevBtn" type="button" title="上一个视频" data-icon="prev" aria-label="上一个"></button>
       <button class="ctrl-btn" id="nextBtn" type="button" title="下一个视频" data-icon="next" aria-label="下一个"></button>
@@ -87,6 +89,7 @@
       <button class="ctrl-btn" id="clipBtn" type="button" title="剪辑（[ 入点 / ] 出点）" data-icon="scissors" aria-label="剪辑"></button>
       <button class="ctrl-btn" id="pipBtn" type="button" title="画中画" data-icon="pip" aria-label="画中画"></button>
       <button class="ctrl-btn" id="fsBtn" type="button" title="全屏（F）" data-icon="fullscreen" aria-label="全屏"></button>
+      <button class="ctrl-btn" id="lockBtn" type="button" title="锁定屏幕（防误触）" data-icon="lock" aria-label="锁定屏幕"></button>
     </div>
   </div>
 
@@ -168,7 +171,7 @@
   <div class="player-loading" id="loading"><span class="spinner"></span><span id="loadingText">正在读取视频信息…</span></div>
 </div>
 
-<script type="module" src="/assets/auth.js"></script>
-<script type="module" src="/assets/watch.js"></script>
+<script type="module" src="/assets/auth.js?v=20261117b"></script>
+<script type="module" src="/assets/watch.js?v=20261117f"></script>
 </body>
 </html>

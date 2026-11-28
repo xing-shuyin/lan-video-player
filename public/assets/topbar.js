@@ -1,6 +1,5 @@
 // 顶栏主导航：每个页面都是同一组按钮、同一顺序，只用高亮标当前页。
-// 以前是各页手写一段链接：njav 少保险箱、vault 用文字「返回媒体库」、bookmarks 自带 is-active，
-// 翻页时按钮数量一直在变。现在统一从这里渲染，页面里只留「本页工具」。
+// 以前是各页手写一段链接，翻页时按钮数量一直在变。现在统一从这里渲染，页面里只留「本页工具」。
 import { icon } from './common.js';
 
 /**
@@ -14,7 +13,6 @@ import { icon } from './common.js';
 /** @type {NavItem[]} */
 const NAV = [
   { href: '/', label: '媒体库', icon: 'home', match: (p) => p === '/' || p.startsWith('/series') || p.startsWith('/watch') },
-  { href: '/njav', label: '在线', icon: 'globe', match: (p) => p.startsWith('/njav') },
   { href: '/bookmarks', label: '收藏', icon: 'star', match: (p) => p.startsWith('/bookmarks') },
   { href: '/vault', label: '保险箱', icon: 'lock', match: (p) => p.startsWith('/vault') },
 ];

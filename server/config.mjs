@@ -10,7 +10,7 @@ export const DEFAULT_MEDIA_DIR = path.join(PROJECT_ROOT, 'media');
 
 /** @typedef {{ name: string, path: string }} Root */
 /** @typedef {{ cert: string, key: string, port: number }} HttpsConfig */
-/** @typedef {{ port: number, host: string, roots: Root[], usingDefaultMedia: boolean, dataDir: string, cacheDir: string, vaultDir: string, thumbWidth: number, probeConcurrency: number, thumbConcurrency: number, rescanMinutes: number, watchFs: boolean, maxUploadMB: number, trashDays: number, renditionGB: number, https: HttpsConfig|null, configPath: string|null }} Config */
+/** @typedef {{ port: number, host: string, roots: Root[], usingDefaultMedia: boolean, dataDir: string, cacheDir: string, vaultDir: string, thumbWidth: number, probeConcurrency: number, thumbConcurrency: number, rescanMinutes: number, watchFs: boolean, maxUploadMB: number, trashDays: number, renditionGB: number, https: HttpsConfig|null, lanDomain: string, configPath: string|null }} Config */
 
 const DEFAULTS = {
   port: 8080,
@@ -29,6 +29,7 @@ const DEFAULTS = {
   // 转码结果缓存上限（GB，0 = 不限）。超出按「最久没播」回收
   renditionGB: 20,
   httpsPort: 8443,
+  lanDomain: '',
 };
 
 /**
@@ -55,6 +56,8 @@ export async function loadConfig(argv = process.argv.slice(2)) {
       throw new Error(`配置文件解析失败 ${configPath}\n  ${err instanceof Error ? err.message : err}\n  提示：JSON 不支持注释与尾随逗号，可参考 config.example.json`);
     }
   }
+
+  const lanDomain = normalizeDomain(cli.lanDomain ?? process.env.LAN_DOMAIN ?? fileCfg.lanDomain ?? DEFAULTS.lanDomain);
 
   /** @type {Root[]} */
   const rawRoots = [];
@@ -139,8 +142,23 @@ export async function loadConfig(argv = process.argv.slice(2)) {
     trashDays: toPosInt(fileCfg.trashDays, DEFAULTS.trashDays),
     renditionGB: toCount(fileCfg.renditionGB, DEFAULTS.renditionGB),
     https,
+    lanDomain,
     configPath: found ? configPath : null,
   };
+}
+
+/**
+ * 局域网域名的合法性校验：要求至少带一个点（如 player.home），不接受纯单标签。
+ * @param {unknown} value
+ * @returns {string} 合法返回小写域名，不合法抛错；空值返回 ''（表示不启用）
+ */
+function normalizeDomain(value) {
+  if (value === undefined || value === null || value === '') return '';
+  const name = String(value).trim().toLowerCase();
+  if (name.length > 253 || !/^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(name)) {
+    throw new Error(`局域网域名无效：${value}（示例：player.home）`);
+  }
+  return name;
 }
 
 /**
@@ -166,7 +184,7 @@ function toCount(value, fallback) {
  * @param {string[]} argv
  */
 function parseArgs(argv) {
-  /** @type {{ roots: string[], port?: string, host?: string, config?: string, help: boolean, https?: boolean, cert?: string, key?: string, httpsPort?: string }} */
+  /** @type {{ roots: string[], port?: string, host?: string, config?: string, help: boolean, https?: boolean, cert?: string, key?: string, httpsPort?: string, lanDomain?: string }} */
   const out = { roots: [], help: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -208,6 +226,9 @@ function parseArgs(argv) {
       case '--https-port':
         out.httpsPort = value(key);
         break;
+      case '--lan-domain':
+        out.lanDomain = value(key);
+        break;
       case '--help':
       case '-h':
         out.help = true;
@@ -235,6 +256,7 @@ function printHelp() {
       --cert <文件>     自定义证书路径
       --key <文件>      自定义私钥路径
       --https-port <端口>  HTTPS 监听端口（默认 8443）
+      --lan-domain <域名> 局域网固定域名，如 player.home（需配合 hosts/路由器 DNS，见 npm run lan-setup）
   -h, --help            显示帮助
 
 示例：

@@ -9,10 +9,10 @@ import { fileURLToPath } from 'node:url';
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
 /** 带顶栏的页面（播放页 watch.html 是全屏播放器，没有顶栏） */
-const PAGES = ['index.html', 'njav.html', 'bookmarks.html', 'vault.html', 'series.html', 'njav-watch.html'];
+const PAGES = ['index.html', 'bookmarks.html', 'vault.html', 'series.html'];
 
-/** 主导航的四个地址：只允许 topbar.js 生成 */
-const NAV_HREFS = ['/', '/njav', '/bookmarks', '/vault'];
+/** 主导航的三个地址：只允许 topbar.js 生成 */
+const NAV_HREFS = ['/', '/bookmarks', '/vault'];
 
 /** @param {string} page */
 async function readPage(page) {

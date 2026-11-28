@@ -90,6 +90,30 @@ async function lock() {
   }
 }
 
+/** 修改管理令牌：换掉后旧令牌、旧分享链接同时失效，当前设备自动记住新的 */
+async function setToken() {
+  const next = window.prompt('设置管理令牌（4–128 位，不能含空格；留空表示不改）', '');
+  if (next == null) return;
+  const token = next.trim();
+  if (!token) return;
+  if (token.length < 4 || token.length > 128) {
+    window.alert('管理令牌长度需要 4–128 位');
+    return;
+  }
+  if (/\s/.test(token)) {
+    window.alert('管理令牌不能包含空格或换行');
+    return;
+  }
+  try {
+    await postJSON('/api/auth/token', { token });
+    saveAdminToken(token);
+    window.alert('已更换管理令牌，旧令牌和旧分享链接已失效');
+    location.reload();
+  } catch (err) {
+    window.alert(err instanceof Error ? err.message : String(err));
+  }
+}
+
 /** 设置 / 关闭管理 PIN（只在菜单里显式点开，不会顺手把人锁在外面） */
 async function setPin() {
   const next = window.prompt('设置管理 PIN（4–32 位；留空表示关闭 PIN）', '');
@@ -125,6 +149,7 @@ function attachAuthMenu(btn) {
   menu.setAttribute('role', 'menu');
   menu.hidden = true;
   menu.innerHTML = `
+    <button class="menu-item" type="button" role="menuitem" data-act="token">${icon('key')}<span>修改管理令牌</span></button>
     <button class="menu-item" type="button" role="menuitem" data-act="pin">${icon('lock')}<span>修改管理 PIN</span></button>
     <div class="menu-sep"></div>
     <button class="menu-item menu-item--danger" type="button" role="menuitem" data-act="lock">${icon('unlock')}<span>锁定这台设备</span></button>`;
@@ -151,6 +176,7 @@ function attachAuthMenu(btn) {
     if (!(item instanceof HTMLElement)) return;
     close();
     if (item.dataset.act === 'pin') void setPin();
+    else if (item.dataset.act === 'token') void setToken();
     else void lock();
   });
   document.addEventListener('click', close);
