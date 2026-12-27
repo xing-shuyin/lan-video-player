@@ -48,7 +48,7 @@ export {};
  * @property {string} [vcodec]
  * @property {'ok'|'maybe'|'no'} [playback]
  * @property {{ container: boolean, video: boolean, audio: boolean }} [native]
- * @property {'library'|'vault'|'clip'} [source]
+ * @property {'library'|'vault'|'clip'|'link'} [source]
  * @property {Sub[]} [subs]
  * @property {AudioTrack[]} [audios]
  */

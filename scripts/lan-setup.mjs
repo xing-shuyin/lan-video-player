@@ -1,29 +1,32 @@
 #!/usr/bin/env node
-// 局域网固定域名 + 开机自启，一键配置。
+// 开机自启（固定域名可选），一键配置。
 //
-//   node scripts/lan-setup.mjs --domain player.home --install
+//   node scripts/lan-setup.mjs --install                        // 只装 Web 自启，按 IP 访问
+//   node scripts/lan-setup.mjs --domain player.home --install   // 顺便固定域名（hosts + 局域网 DNS）
 //   node scripts/lan-setup.mjs --status
 //   node scripts/lan-setup.mjs --uninstall
 //
 // 原理（只做最稳的组合，不玩花活）：
-//   1. 固定域名 = hosts（本机） + 路由器 DNS（全网）。player.home 这类非 .local
+//   1. 固定域名（可选）= hosts（本机） + 路由器 DNS（全网）。player.home 这类非 .local
 //      域名广播不出去，必须有一台 DNS 告诉全网“这个名 = 哪台机器”，家用场景
 //      就是路由器。脚本配好本机 hosts + 给出路由器侧的一条记录，手机/电视即生效。
 //   2. 自启 = Windows 任务计划（ONLOGON 延迟 30s，无黑窗口）/ systemd / launchd。
+//   自启产物（启动器 vbs + 任务 XML）落在 .data/，含本机绝对路径，不入库。
 import path from 'node:path';
 import os from 'node:os';
+import { existsSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { TASK_NAME, launcherPath, taskXmlPath, buildLauncherVbs, buildTaskXml, parseTaskXml } from './autostart.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const TASK_NAME = 'WebPlayer';
 const MARK_BEGIN = '# >>> web-player >>>';
 const MARK_END = '# <<< web-player <<<';
 
 function parseArgs(argv) {
-  const out = { domain: 'player.home', install: false, uninstall: false, status: false, start: false, stop: false, restart: false, ip: '', yes: false };
+  const out = { domain: '', install: false, uninstall: false, status: false, start: false, stop: false, restart: false, ip: '', yes: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const eq = arg.indexOf('=');
@@ -130,6 +133,66 @@ async function taskExists() {
   return r.ok;
 }
 
+/** 当前用户 SID（写进任务 XML 比用户名稳，微软账户/改名都不受影响） */
+async function currentUserSid() {
+  const whoami = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'whoami.exe');
+  const r = await run(whoami, ['/user', '/fo', 'csv', '/nh']);
+  return r.out.match(/S-1-[0-9-]+/)?.[0] ?? process.env.USERNAME ?? '';
+}
+
+/**
+ * 读已注册任务的定义：先导出成 UTF-8 文件，避免控制台 GBK 把中文路径解码成乱码。
+ * @returns {Promise<{state: 'missing'|'broken'|'ok', info?: ReturnType<typeof parseTaskXml>, reason?: string}>}
+ */
+async function taskInfo() {
+  if (!(await taskExists())) return { state: 'missing' };
+  const tmp = path.join(ROOT, '.data', 'task-query.xml');
+  const q = (s) => `'${s.replace(/'/g, "''")}'`;
+  await fsp.mkdir(path.dirname(tmp), { recursive: true });
+  const r = await run('powershell', ['-NoProfile', '-Command',
+    `Export-ScheduledTask -TaskName ${q(TASK_NAME)} | Out-File -LiteralPath ${q(tmp)} -Encoding utf8`]);
+  try {
+    if (!r.ok) return { state: 'broken', reason: '任务存在但读不出定义' };
+    return { state: 'ok', info: parseTaskXml(await fsp.readFile(tmp, 'utf8')) };
+  } catch {
+    return { state: 'broken', reason: '任务存在但读不出定义' };
+  } finally {
+    await fsp.rm(tmp, { force: true });
+  }
+}
+
+/** hosts 里记录的域名对应 IP（本工具会写 127.0.0.1 和局域网 IP 两行，这里取后者） */
+function recordedHostsIp(text, domain) {
+  const re = new RegExp(`^([0-9.]+) ${escapeRe(domain)}\\s*$`, 'gm');
+  for (const m of text.matchAll(re)) {
+    if (m[1] !== '127.0.0.1') return m[1];
+  }
+  return '';
+}
+
+/** --status 的自启一行：不只看任务名在不在，还要验证指向当前目录、启动器没丢、关键设置没被改坏 */
+function autostartLine(task) {
+  if (task.state === 'missing') return '✗ 未安装（--install 一起装）';
+  if (task.state !== 'ok') return `✗ ${task.reason}，重跑 --install`;
+  const { info } = task;
+  const expected = launcherPath(ROOT);
+  if (path.resolve(info.launcher).toLowerCase() !== expected.toLowerCase()) {
+    return `✗ 任务指向旧路径 ${info.launcher || '（空）'}（重跑 --install 修复）`;
+  }
+  if (!existsSync(expected)) return `✗ 启动器文件丢了：${expected}（重跑 --install）`;
+  const odd = [
+    info.logonTrigger ? '' : '缺登录触发器',
+    info.delaySeconds === null ? '延迟未知' : '',
+    // LeastPrivilege 是默认值，任务计划回读时会被省掉，空值同样算正常
+    info.runLevel && info.runLevel !== 'LeastPrivilege' ? `权限=${info.runLevel}（提权运行会停不掉）` : '',
+    info.stopOnBatteries ? '用电池会停' : '',
+    info.executionTimeLimit && info.executionTimeLimit !== 'PT0S' ? `超时=${info.executionTimeLimit}` : '',
+  ].filter(Boolean);
+  return odd.length
+    ? `· 已装但设置异常：${odd.join('、')}（重跑 --install）`
+    : `✓ 任务计划 ${TASK_NAME}（登录后 ${info.delaySeconds} 秒静默启动）`;
+}
+
 /** 写 config.json 的 lanDomain（保留其他字段，没有文件则新建最小配置） */
 async function ensureConfigDomain(domain) {
   const p = path.join(ROOT, 'config.json');
@@ -146,43 +209,36 @@ async function ensureConfigDomain(domain) {
 }
 
 async function installWindows(domain, ip) {
-  // 1. hosts（需管理员）
-  const { text, path: hp } = await readHosts();
-  const next = upsertBlock(text, domain, ip);
-  try {
-    await fsp.writeFile(hp, next, 'utf8');
-    console.log(`✓ hosts 已写：${domain} → 127.0.0.1 / ${ip}`);
-  } catch {
-    console.log(`✗ hosts 写不进去（要管理员权限）。请用管理员终端执行：\n\n  node scripts/lan-setup.mjs --domain ${domain} --install\n`);
-    console.log(`  或手动在 ${hp} 末尾加两行：\n    127.0.0.1 ${domain}\n    ${ip} ${domain}\n`);
+  // 1. 固定域名是可选能力：只有传了 --domain 才碰 hosts / config / DNS
+  if (domain) {
+    const { text, path: hp } = await readHosts();
+    const next = upsertBlock(text, domain, ip);
+    try {
+      await fsp.writeFile(hp, next, 'utf8');
+      console.log(`✓ hosts 已写：${domain} → 127.0.0.1 / ${ip}`);
+    } catch {
+      console.log(`✗ hosts 写不进去（要管理员权限）。请用管理员终端执行：\n\n  node scripts/lan-setup.mjs --domain ${domain} --install\n`);
+      console.log(`  或手动在 ${hp} 末尾加两行：\n    127.0.0.1 ${domain}\n    ${ip} ${domain}\n`);
+    }
+
+    const st = await ensureConfigDomain(domain);
+    console.log(st === 'updated' ? `✓ config.json 已写入 lanDomain=${domain}` : `✓ config.json 已是 lanDomain=${domain}`);
   }
 
-  // 2. config.json 落域名，启动横幅会显示，重启即生效
-  const st = await ensureConfigDomain(domain);
-  console.log(st === 'updated' ? `✓ config.json 已写入 lanDomain=${domain}` : `✓ config.json 已是 lanDomain=${domain}`);
+  // 2. 自启：vbs（无窗口；有域名时连 DNS 一起）+ 任务计划（登录后 30s）
+  //   普通权限就够：Windows 不限制 53 端口；提权跑反而让普通终端的 --stop 杀不掉进程
+  const launcher = launcherPath(ROOT);
+  const xmlPath = taskXmlPath(ROOT);
+  await fsp.mkdir(path.dirname(launcher), { recursive: true });
+  // 两个文件都带 BOM 存 UTF-16：wscript 按 GBK 解码会毁掉中文路径；schtasks /XML 也要求 Unicode
+  await fsp.writeFile(launcher, '\ufeff' + buildLauncherVbs({ root: ROOT, nodeExe: process.execPath, domain }), 'utf16le');
+  await fsp.writeFile(xmlPath, '\ufeff' + buildTaskXml({ launcher, sid: await currentUserSid() }), 'utf16le');
+  const r = await run('schtasks', ['/Create', '/TN', TASK_NAME, '/XML', xmlPath, '/F']);
+  if (r.ok) console.log(`✓ 开机自启已装好（任务计划 ${TASK_NAME}：登录后 30 秒静默启动${domain ? ' Web + DNS' : ' Web 服务'}，无窗口）`);
+  else console.log(`✗ 任务计划创建失败，可能需要管理员终端。手动执行：\n  schtasks /Create /TN ${TASK_NAME} /XML "${xmlPath}" /F\n  报错：${r.err.trim().slice(0, 300)}`);
 
-  // 3. 自启：vbs（无窗口，同时起 Web 服务 + 局域网 DNS）+ 任务计划（登录后 30s）
-  //   任务要 HIGHEST：DNS 占 53 端口必须提权，Web 服务本身无所谓
-  const nodeExe = process.execPath;
-  const vbs = path.join(ROOT, 'scripts', 'start-hidden.vbs');
-  const vbsContent = [
-    `Set sh = CreateObject("WScript.Shell")`,
-    `sh.CurrentDirectory = "${ROOT}"`,
-    // VBS 引号统一用 Chr(34) 拼接，相邻 "" 会配错对（800A0401）
-    `Q = Chr(34)`,
-    `nodeExe = "${nodeExe}"`,
-    `sh.Run Q & nodeExe & Q & " " & Q & "server\\index.mjs" & Q, 0, False`,
-    `sh.Run Q & nodeExe & Q & " " & Q & "scripts\\lan-dns.mjs" & Q & " --domain ${domain} --ip ${ip}", 0, False`,
-  ].join('\r\n') + '\r\n';
-  // vbs 必须带 BOM 存成 UTF-16，否则 wscript 按 GBK 解码，中文路径变乱码（80070003）
-  await fsp.writeFile(vbs, '﻿' + vbsContent, 'utf16le');
-  const tr = `wscript.exe "${vbs}"`;
-  const r = await run('schtasks', ['/Create', '/TN', TASK_NAME, '/TR', tr, '/SC', 'ONLOGON', '/DELAY', '0000:30', '/RL', 'HIGHEST', '/F']);
-  if (r.ok) console.log(`✓ 开机自启已装好（任务计划 ${TASK_NAME}，登录后 30 秒静默启动 Web + DNS）`);
-  else console.log(`✗ 任务计划创建失败，可能需要管理员终端。手动执行：\n  schtasks /Create /TN ${TASK_NAME} /TR "wscript.exe \\"${vbs}\\"" /SC ONLOGON /DELAY 0000:30 /RL HIGHEST /F\n  报错：${r.err.trim().slice(0, 300)}`);
-
-  // 4. 立即启动：装完就能用，不用等下次登录（和开机自启是同一套 vbs）
-  await startNow(domain, await configPort());
+  // 3. 立即启动：装完就能用，不用等下次登录（和自启是同一套 vbs）
+  await startNow(domain || ip, await configPort());
 }
 
 /** config.json 里配的端口（没有就 8080） */
@@ -207,13 +263,14 @@ function healthOk(port) {
 }
 
 /**
- * 装完立即拉起服务（后台静默，和开机自启同一套），最多等约 10 秒确认就绪。
+ * 装完立即拉起服务：Windows 上直接触发同一个任务（和自启完全同一条路径，顺带验证任务真能跑），
+ * 不等下次登录；最多等约 10 秒确认就绪。触发失败再退回直拉 vbs。
  * 端口被占时服务会自动顺延，探针只确认“能用了”，具体端口看启动日志。
  */
-async function startNow(domain, port) {
+async function startNow(host, port) {
   if (process.platform === 'win32') {
-    // wscript 里两行都是“不等返回”启动，cscript/wscript 进程会立即退出
-    await run('wscript.exe', [path.join(ROOT, 'scripts', 'start-hidden.vbs')]);
+    const r = await run('schtasks', ['/Run', '/TN', TASK_NAME]);
+    if (!r.ok) await run('wscript.exe', [launcherPath(ROOT)]);
   } else {
     const child = spawn(process.execPath, ['server/index.mjs'], { cwd: ROOT, detached: true, stdio: 'ignore' });
     child.unref();
@@ -221,7 +278,7 @@ async function startNow(domain, port) {
   for (let i = 0; i < 20; i++) {
     await new Promise((r) => setTimeout(r, 500));
     if (await healthOk(port)) {
-      console.log(`✓ 服务已启动：http://${domain}:${port}（手机/电视把 DNS 指过来后同样地址）`);
+      console.log(`✓ 服务已启动：http://${host}:${port}（手机/电视同网段可直接打开）`);
       return;
     }
   }
@@ -284,24 +341,50 @@ async function uninstallWindows() {
   }
   const r = await run('schtasks', ['/Delete', '/TN', TASK_NAME, '/F']);
   console.log(r.ok ? `✓ 自启任务 ${TASK_NAME} 已删除` : `· 自启任务不存在（或需管理员权限删除）`);
+  if (r.ok) {
+    await fsp.rm(launcherPath(ROOT), { force: true });
+    await fsp.rm(taskXmlPath(ROOT), { force: true });
+  }
   console.log('· 正在跑的服务不受影响（重启后不再自启；想现在就停：在任务管理器里结束 node 进程）');
 }
 
 async function status(domain, ip) {
-  const { text } = await readHosts().catch(() => ({ text: '' }));
-  const hostsOk = text.includes(domain);
-  const task = process.platform === 'win32' ? await taskExists() : false;
+  const task = process.platform === 'win32' ? await taskInfo() : { state: 'missing' };
+  const autostart = process.platform === 'win32' ? autostartLine(task) : '· 非 Windows，见下方手动方法';
+  const port = await configPort();
   const cert = await certCovers(domain);
   let cfgDomain = '';
   try {
     cfgDomain = JSON.parse(await fsp.readFile(path.join(ROOT, 'config.json'), 'utf8')).lanDomain ?? '';
   } catch { /* 无 config.json */ }
 
+  if (!domain) {
+    console.log(`
+本机IP  ${ip}（网关一般是 ${ip.split('.').slice(0, 3).join('.')}.1）
+地址    http://${ip}:${port}（手机/电视同网段直接打开这个）
+自启    ${autostart}
+配置    ${cfgDomain ? `· config.json 里有 lanDomain=${cfgDomain}，但没传 --domain，域名不生效` : '· 未启用固定域名（要的话：--domain player.home --install）'}
+证书    ${!cert.exists ? '· 还没生成证书（默认 HTTP 不需要；要用 HTTPS 再管它）' : '✓ 已生成（HTTPS 可选）'}
+`);
+    if (process.platform !== 'win32') {
+      console.log(`非 Windows 自启参考：`);
+      console.log(`  Linux (systemd --user)：见 docs/autostart.md；macOS (launchd)：同上。`);
+    }
+    return;
+  }
+
+  const { text } = await readHosts().catch(() => ({ text: '' }));
+  const hostsOk = text.includes(domain);
+  const recordedIp = recordedHostsIp(text, domain);
+  const ipNote = hostsOk && recordedIp && recordedIp !== ip
+    ? `（记录的是 ${recordedIp}，本机现在 ${ip}；重跑 --install 刷新，路由器里的记录也要同步改）`
+    : '';
+
   console.log(`
 域名    ${domain}
 本机IP  ${ip}（网关一般是 ${ip.split('.').slice(0, 3).join('.')}.1，即路由器地址）
-hosts   ${hostsOk ? '✓ 已配（本机可用域名打开）' : '✗ 未配（本机域名打不开，先 --install）'}
-自启    ${process.platform === 'win32' ? (task ? `✓ 任务计划 ${TASK_NAME} 已存在` : '✗ 未安装（--install 一起装）') : '· 非 Windows，见下方手动方法'}
+hosts   ${hostsOk ? `✓ 已配（本机可用域名打开）${ipNote}` : '✗ 未配（本机域名打不开，先 --install）'}
+自启    ${autostart}
 配置    ${cfgDomain === domain ? '✓ config.json lanDomain 已生效' : `· config.json lanDomain=${cfgDomain || '（空）'}，--install 会写成 ${domain}`}
 证书    ${!cert.exists ? '· 还没生成证书（默认 HTTP 不需要；要用 HTTPS 再管它）' : cert.covers ? `✓ 当前证书已覆盖 ${domain}` : `✗ 当前证书没覆盖 ${domain}，HTTPS 下用域名会报。重签：npm run cert -- --host ${domain}（注意换 CA 后手机要重装 ca.pem）`}
 `);
@@ -310,11 +393,11 @@ hosts   ${hostsOk ? '✓ 已配（本机可用域名打开）' : '✗ 未配（�
   console.log(`     进 ${ip.split('.').slice(0, 3).join('.')}.1 → DNS / DHCP-DNS / 自定义 hosts / 去广告之类的位置，加一条：`);
   console.log(`       ${domain} → ${ip}`);
   console.log(`     （小米/红米叫“自定义 DNS 记录”，OpenWrt 在 DHCP and DNS→静态地址，爱快/ROS 在 DNS 缓存里加）`);
-  console.log(`     然后全网设备打开 http://${domain}:8080 即可，IP 变了只改这一条。`);
+  console.log(`     然后全网设备打开 http://${domain}:${port} 即可，IP 变了只改这一条。`);
   console.log(`  B. 不碰路由器（本机多跑一个 DNS，手机 WiFi 里手填 DNS）：`);
   console.log(`     管理员终端跑：node scripts/lan-dns.mjs --domain ${domain}`);
   console.log(`     （--install 装好自启后这个会开机自己跑，不用手动）`);
-  console.log(`     手机连 WiFi → 改 DNS 为 ${ip} → 打开 http://${domain}:8080`);
+  console.log(`     手机连 WiFi → 改 DNS 为 ${ip} → 打开 http://${domain}:${port}`);
   console.log(`     iPhone：WiFi 名旁 ⓘ → DNS → 手动，删掉原来的填 ${ip}`);
   console.log(`     安卓：WiFi 长按 → 修改 → 高级 → IP 设静态（IP 照抄当前），DNS1 填 ${ip}`);
   console.log(`     首次启动防火墙弹窗选“专用网络”允许。电视同理，在网络设置里改 DNS。`);
@@ -329,22 +412,24 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     console.log(`
-局域网固定域名 + 开机自启
+开机自启（Windows 任务计划）
 
+  node scripts/lan-setup.mjs --install                      # 只装 Web 自启（默认，按 IP 访问）
+  node scripts/lan-setup.mjs --domain player.home --install # 顺便固定域名（hosts + 局域网 DNS）
   node scripts/lan-setup.mjs --status [--domain player.home]
-  node scripts/lan-setup.mjs --domain player.home --install
   node scripts/lan-setup.mjs --stop | --start | --restart
   node scripts/lan-setup.mjs --uninstall
 
 说明：
-  --install 在 Windows 上做五件事：写 hosts、写 config.json lanDomain、
-  建任务计划自启（Web 服务 + 局域网 DNS 一起静默启动），最后立即拉起服务。
-  全网生效二选一：路由器上加一条 DNS，或手机 WiFi 手填 DNS（见 --status 方法 B）。
+  --install 建任务计划（登录后 30 秒静默启动，无窗口），最后立即拉起服务。
+  不传 --domain 时不写 hosts、不启动局域网 DNS。
+  全网用域名访问才需要 --domain：路由器加一条 DNS，或手机 WiFi 手填本机 DNS（见 --status）。
+  服务默认无密码（完全开放）；访问密码在网页顶栏设置（设置后全站生效）。
 `);
     return;
   }
   const domain = args.domain;
-  if (!/^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(domain)) {
+  if (domain && !/^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(domain)) {
     throw new Error(`域名无效：${domain}（示例：player.home）`);
   }
   const ip = args.ip || lanIp();
@@ -353,7 +438,7 @@ async function main() {
     if (!args.restart) return;
   }
   if (args.start || args.restart) {
-    await startNow(domain, await configPort());
+    await startNow(domain || ip, await configPort());
     return;
   }
   if (args.uninstall) {
@@ -364,11 +449,13 @@ async function main() {
   if (args.install) {
     if (process.platform === 'win32') await installWindows(domain, ip);
     else {
-      const { text } = await readHosts().catch(() => ({ text: '' }));
-      console.log(`在 /etc/hosts 末尾加：\n${buildBlock(domain, ip)}\n自启见 docs/autostart.md（systemd/launchd 模板）`);
-      console.log(text.includes(domain) ? '（hosts 里好像已经有了）' : '');
-      await ensureConfigDomain(domain);
-      await startNow(domain, await configPort());
+      if (domain) {
+        const { text } = await readHosts().catch(() => ({ text: '' }));
+        console.log(`在 /etc/hosts 末尾加：\n${buildBlock(domain, ip)}\n自启见 docs/autostart.md（systemd/launchd 模板）`);
+        console.log(text.includes(domain) ? '（hosts 里好像已经有了）' : '');
+        await ensureConfigDomain(domain);
+      }
+      await startNow(domain || ip, await configPort());
     }
   }
   await status(domain, ip);

@@ -163,7 +163,7 @@ async function reload() {
       dom.grid.innerHTML = '';
       dom.empty.hidden = false;
       dom.emptyTitle.textContent = '收藏需要解锁';
-      dom.emptyText.textContent = '收藏夹里是私人网址，输入管理 PIN 或启动令牌后就能查看。';
+      dom.emptyText.textContent = '收藏夹里是私人网址，输入访问密码或启动令牌后就能查看。';
       dom.emptyActions.innerHTML = '<button class="btn btn--primary" id="bmUnlock" type="button">解锁</button>';
       document.getElementById('bmUnlock')?.addEventListener('click', () => void unlock());
       return;

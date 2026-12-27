@@ -81,6 +81,14 @@ export class Vault {
   #manifestPath;
   /** @type {string} */
   #projectRoot;
+  /** @type {(absPath: string) => boolean} */
+  #skip;
+  /** @type {() => boolean} */
+  #storeToVault;
+  /** @type {(paths: string[]) => Promise<{ok: string[], failed: Array<{path: string, error: string}>}>} */
+  #linkFiles;
+  /** @type {() => void} */
+  #onCollected;
   /** @type {VaultItem[]} */
   #items = [];
   /** @type {WatchDir[]} */
@@ -98,13 +106,19 @@ export class Vault {
   minAgeMs = 120_000;
 
   /**
-   * @param {{ dir: string, projectRoot: string }} config
+   * @param {{ dir: string, projectRoot: string, skipProvider?: (absPath: string) => boolean, storeProvider?: () => boolean, linkFiles?: (paths: string[]) => Promise<{ok: string[], failed: Array<{path: string, error: string}>}>, onCollected?: () => void }} config
    */
   constructor(config) {
     this.#dir = config.dir;
     this.#filesDir = path.join(config.dir, 'files');
     this.#manifestPath = path.join(config.dir, 'manifest.json');
     this.#projectRoot = config.projectRoot;
+    // 原位添加的文件不能被自动收纳搬走（用户明确要求留在原地）
+    this.#skip = config.skipProvider ?? (() => false);
+    // 「存入保险箱」开关：手动导入和自动收纳共用同一个持久化选择
+    this.#storeToVault = config.storeProvider ?? (() => true);
+    this.#linkFiles = config.linkFiles ?? (async () => ({ ok: [], failed: [] }));
+    this.#onCollected = config.onCollected ?? (() => {});
   }
 
   get location() {
@@ -416,8 +430,9 @@ export class Vault {
   async collectWatched(manual) {
     if (this.#collecting) return [];
     this.#collecting = true;
-    /** @type {Array<{path: string, imported: number, failed: number, note?: string}>} */
+    /** @type {Array<{path: string, imported: number, failed: number, note?: string, mode?: 'vault'|'link'}>} */
     const report = [];
+    let changed = false;
 
     try {
       for (const dir of this.#watch) {
@@ -434,6 +449,7 @@ export class Vault {
         const ready = [];
         for (const file of found) {
           if (norm(file.path).startsWith(norm(this.#dir))) continue;
+          if (this.#skip(file.path)) continue;
 
           if (manual) {
             // 手动点"立即收纳"：只要求文件不是刚刚创建（避免搬走正在拷入的半成品）
@@ -451,18 +467,23 @@ export class Vault {
         }
 
         if (!ready.length) continue;
-        const result = await this.importPaths(ready);
+        const toVault = this.#storeToVault();
+        /** @type {{ok: unknown[], failed: Array<{path: string, error: string}>}} */
+        let result;
+        if (toVault) result = await this.importPaths(ready);
+        else result = await this.#linkFiles(ready);
         for (const p of ready) this.#seen.delete(p);
         if (result.ok.length || result.failed.length) {
-          report.push({ path: dir.path, imported: result.ok.length, failed: result.failed.length });
-          console.log(`[vault] 自动收纳 ${dir.path} → ${result.ok.length} 个视频`);
+          changed = true;
+          report.push({ path: dir.path, imported: result.ok.length, failed: result.failed.length, mode: toVault ? 'vault' : 'link' });
+          console.log(`[vault] 自动收纳 ${dir.path} → ${toVault ? '存入保险箱' : '原位加入'} ${result.ok.length} 个`);
         }
       }
     } finally {
       this.#collecting = false;
     }
 
-    if (manual) return report;
+    if (changed) this.#onCollected();
     return report;
   }
 

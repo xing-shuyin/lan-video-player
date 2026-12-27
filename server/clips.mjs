@@ -72,6 +72,8 @@ export class Clips {
   #indexes = new Map();
   /** @type {Map<string, 'direct'|'encode'>} */
   #modes = new Map();
+  /** @type {Set<string>} 已经提醒过“只能重编码”的源文件 */
+  #warned = new Set();
   /** @type {NodeJS.Timeout|null} */
   #timer = null;
 
@@ -88,9 +90,20 @@ export class Clips {
     try {
       const raw = JSON.parse(await fsp.readFile(this.#file, 'utf8'));
       const list = Array.isArray(raw?.clips) ? raw.clips : [];
-      this.#list = /** @type {ClipProject[]} */ (list).filter(
-        (c) => c && typeof c.id === 'string' && Array.isArray(c.segments),
-      );
+      this.#list = /** @type {ClipProject[]} */ (list)
+        .filter((c) => c && typeof c.id === 'string' && Array.isArray(c.segments))
+        .map((c) => {
+          /** @type {ClipSegment[]} */
+          const segments = [];
+          for (const seg of c.segments) {
+            const fixed = repairStoredSegment(seg);
+            if (fixed) segments.push(fixed);
+          }
+          if (segments.length < c.segments.length) {
+            console.warn(`[clips] ${c.id} 丢弃了 ${c.segments.length - segments.length} 个损坏片段`);
+          }
+          return { ...c, segments };
+        });
     } catch {
       /* 首次运行 / 文件损坏都不影响使用 */
     }
@@ -111,16 +124,19 @@ export class Clips {
    */
   async create(input = {}) {
     const now = Date.now();
+    const segments = Array.isArray(input.segments) ? input.segments : [];
+    const firstItem = segments.length ? this.#library.get(segments[0]?.itemId) : null;
+    const defaultTitle = cleanTitle(sourceBaseName(firstItem)) || '未命名剪辑';
     /** @type {ClipProject} */
     const clip = {
       id: `${CLIP_PREFIX}${sha1(`${now}-${Math.random()}`).slice(0, 10)}`,
-      title: cleanTitle(input.title) || '未命名剪辑',
+      title: cleanTitle(input.title) || defaultTitle,
       segments: [],
       createdAt: now,
       updatedAt: now,
     };
-    if (Array.isArray(input.segments) && input.segments.length) {
-      clip.segments = await this.#normalize(input.segments);
+    if (segments.length) {
+      clip.segments = await this.#normalize(segments);
     }
     this.#list.unshift(clip);
     this.#scheduleSave();
@@ -161,7 +177,12 @@ export class Clips {
     const clip = this.get(id);
     if (!clip) throw new Error('剪辑不存在');
     if (clip.segments.length >= MAX_SEGMENTS) throw new Error('一个剪辑最多 200 段');
+    const wasEmpty = clip.segments.length === 0;
     clip.segments = await this.#normalize([...clip.segments, segment]);
+    if (wasEmpty && clip.title === '未命名剪辑') {
+      const sourceTitle = cleanTitle(sourceBaseName(this.#library.get(segment.itemId)));
+      if (sourceTitle) clip.title = sourceTitle;
+    }
     clip.updatedAt = Date.now();
     this.#invalidate(id);
     this.#scheduleSave();
@@ -401,7 +422,11 @@ export class Clips {
 
   /** @returns {MediaItem[]} */
   virtualItems() {
-    return this.#list.map((c) => this.virtualItem(c.id)).filter((x) => x !== null);
+    // 还没加任何片段的草稿不进媒体库：列表里点开只会是一个播不了的 0 秒条目
+    return this.#list
+      .filter((c) => c.segments.length > 0)
+      .map((c) => this.virtualItem(c.id))
+      .filter((x) => x !== null);
   }
 
   /* ────────────────────────────── 内部 ────────────────────────────── */
@@ -449,7 +474,14 @@ export class Clips {
       if (!item) throw new Error(`第 ${i + 1} 段的原视频已经不在媒体库里`);
       let index = null;
       if (ALLOWED_EXT.has((item.ext || '').toLowerCase())) {
-        index = await this.#index(item).catch(() => null);
+        index = await this.#index(item).catch((err) => {
+          // 静默降级成重编码会让“剪辑为什么又慢又占盘”无从查起，每个文件只提醒一次
+          if (!this.#warned.has(item.absPath)) {
+            this.#warned.add(item.absPath);
+            console.warn(`[clips] ${item.rel} 读不出索引，改用重编码：${err instanceof Error ? err.message : err}`);
+          }
+          return null;
+        });
       }
       out.push({ item, seg, index });
     }
@@ -624,9 +656,32 @@ export class Clips {
 }
 
 /**
+ * 磁盘上的片段可能被旧版本或手改弄坏：结构不通的直接丢，能救的夹到合法范围
+ * @param {unknown} value
+ * @returns {ClipSegment|null}
+ */
+function repairStoredSegment(value) {
+  if (!value || typeof value !== 'object') return null;
+  const seg = /** @type {{itemId?: unknown, start?: unknown, end?: unknown}} */ (value);
+  if (typeof seg.itemId !== 'string' || !seg.itemId) return null;
+  if (typeof seg.start !== 'number' || typeof seg.end !== 'number') return null;
+  if (!Number.isFinite(seg.start) || !Number.isFinite(seg.end)) return null;
+  const start = Math.max(0, seg.start);
+  const end = Math.max(0, seg.end);
+  return end > start ? { itemId: seg.itemId, start, end } : null;
+}
+
+/**
  * @param {unknown} value
  */
 function cleanTitle(value) {
   if (typeof value !== 'string') return '';
   return value.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60);
+}
+
+/** 原视频文件名（不含扩展名），作为剪辑默认名称 */
+function sourceBaseName(item) {
+  if (!item) return '';
+  const raw = typeof item.name === 'string' && item.name ? item.name : item.title;
+  return typeof raw === 'string' ? raw.replace(/\.[^.]+$/, '') : '';
 }

@@ -404,6 +404,16 @@ function u64(n) {
   return b;
 }
 
+/**
+ * 大表一次写成 Buffer：stts/ctts/stsc 动辄上万行，展开成函数参数会直接爆栈。
+ * @param {number[]} values
+ */
+function u32s(values) {
+  const b = Buffer.allocUnsafe(values.length * 4);
+  for (let i = 0; i < values.length; i++) b.writeUInt32BE(values[i] >>> 0, i * 4);
+  return b;
+}
+
 /** @param {string} type @param {Buffer[]} parts */
 function box(type, ...parts) {
   const body = Buffer.concat(parts);
@@ -537,7 +547,7 @@ function makeStts(t) {
     if (last && last.delta === delta) last.count++;
     else runs.push({ count: 1, delta });
   }
-  return fullBox('stts', 0, 0, u32(runs.length), ...runs.flatMap((r) => [u32(r.count), u32(r.delta)]));
+  return fullBox('stts', 0, 0, u32(runs.length), u32s(runs.flatMap((r) => [r.count, r.delta])));
 }
 
 /** @param {TrackTable} t */
@@ -550,7 +560,7 @@ function makeCtts(t) {
     if (last && last.offset === offset) last.count++;
     else runs.push({ count: 1, offset });
   }
-  return fullBox('ctts', 0, 0, u32(runs.length), ...runs.flatMap((r) => [u32(r.count), u32(r.offset)]));
+  return fullBox('ctts', 0, 0, u32(runs.length), u32s(runs.flatMap((r) => [r.count, r.offset])));
 }
 
 /** @param {TrackTable} t */
@@ -558,7 +568,7 @@ function makeStss(t) {
   /** @type {number[]} */
   const list = [];
   for (let i = 0; i < t.count; i++) if (t.sync[i]) list.push(i + 1);
-  return fullBox('stss', 0, 0, u32(list.length), ...list.map((n) => u32(n)));
+  return fullBox('stss', 0, 0, u32(list.length), u32s(list));
 }
 
 /** @param {TrackTable} t */
@@ -570,7 +580,7 @@ function makeStsc(t) {
     if (last && last.per === per) return;
     runs.push({ first: i + 1, per });
   });
-  return fullBox('stsc', 0, 0, u32(runs.length), ...runs.flatMap((r) => [u32(r.first), u32(r.per), u32(1)]));
+  return fullBox('stsc', 0, 0, u32(runs.length), u32s(runs.flatMap((r) => [r.first, r.per, 1])));
 }
 
 /** @param {TrackTable} t */

@@ -32,6 +32,7 @@
         <button class="menu-item" id="watchedBtn" type="button" role="menuitem" data-icon="check"><span>标记为已看</span></button>
         <div class="menu-sep"></div>
         <button class="menu-item" id="renameBtn" type="button" role="menuitem" data-icon="pencil"><span>重命名</span></button>
+        <button class="menu-item" id="moveBtn" type="button" role="menuitem" data-icon="folder" data-admin-only><span>移动到…</span></button>
         <button class="menu-item menu-item--danger" id="deleteBtn" type="button" role="menuitem" data-icon="trash"><span>删除</span></button>
       </div>
     </div>
@@ -125,7 +126,7 @@
   <aside class="clip-panel" id="clipPanel" hidden aria-label="剪辑面板">
     <header class="clip-head">
       <input class="clip-title" id="clipTitle" type="text" maxlength="60" aria-label="剪辑标题" spellcheck="false">
-      <button class="clip-x" id="clipClose" type="button" data-icon="close" aria-label="关闭剪辑面板"></button>
+      <button class="clip-x" id="clipClose" type="button" data-icon="close" aria-label="关闭剪辑面板" title="收起面板（这条剪辑下次还会继续）"></button>
     </header>
 
     <div class="clip-marks">
@@ -133,7 +134,7 @@
       <button class="clip-chip" id="clipB" type="button"><b>B</b><span>设出点</span></button>
     </div>
     <p class="clip-range" id="clipRange">播到想要的位置，按「设入点」或键盘 [</p>
-    <button class="btn btn--primary clip-add" id="clipAdd" type="button" disabled>加入剪辑</button>
+    <button class="btn btn--primary clip-add" id="clipAdd" type="button" title="加入剪辑（Enter）" aria-keyshortcuts="Enter" disabled>加入剪辑</button>
 
     <ol class="clip-list" id="clipList"></ol>
 
@@ -141,7 +142,10 @@
       <span class="clip-total" id="clipTotal">还没有片段</span>
       <a class="btn clip-play" id="clipPlay" href="#" aria-disabled="true">播放剪辑</a>
     </footer>
-    <button class="clip-del" id="clipDelete" type="button">删除这条剪辑</button>
+    <div class="clip-actions">
+      <button class="clip-done" id="clipDone" type="button" title="结束这条剪辑，下次点剪刀开始新的">完成</button>
+      <button class="clip-del" id="clipDelete" type="button">删除这条剪辑</button>
+    </div>
   </aside>
 
   <dialog class="sheet" id="sheet">

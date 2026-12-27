@@ -105,6 +105,20 @@ async function json(base, file, headers = {}) {
   return { status: res.status, data: await res.json().catch(() => null), res };
 }
 
+/**
+ * 设置 / 清除访问密码（设了就是全站锁，留空恢复开放）
+ * @param {string} base
+ * @param {string} pin
+ * @param {string} [cookie]
+ */
+async function setAccessPin(base, pin, cookie = '') {
+  return fetch(`${base}/api/auth/pin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(cookie ? { cookie } : {}) },
+    body: JSON.stringify({ pin }),
+  });
+}
+
 async function main() {
   const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'lanplay-smoke-'));
   const media = path.join(tmp, 'media');
@@ -128,6 +142,8 @@ async function main() {
 
   const port = 18000 + Math.floor(Math.random() * 800);
   const { proc, base, log } = await startServer(tmp, port);
+  /** @type {string} 自动收纳测试目录（必须在项目 .tmp 下，监视目录会拒绝系统/AppData 路径） */
+  let autoWatchDir = '';
 
   try {
     // ── 基础 ────────────────────────────────────────────────
@@ -209,16 +225,29 @@ async function main() {
       JSON.stringify(onDisk?.profiles?.default?.[a.id] ?? onDisk),
     );
 
-    // ── 鉴权 ─────────────────────────────────────────────────
+    // ── 访问密码（默认无密码 = 开放模式）────────────────────
     const authFile = JSON.parse(await fsp.readFile(path.join(tmp, '.data', 'auth.json'), 'utf8'));
     const token = authFile.secret;
     check('启动时生成管理令牌', typeof token === 'string' && token.length >= 32);
 
-    const guestWrite = await fetch(`${base}/api/rescan`, { method: 'POST' });
-    check('访客不能触发重扫', guestWrite.status === 401, `实际 ${guestWrite.status}`);
+    const openRescan = await fetch(`${base}/api/rescan`, { method: 'POST' });
+    check('没设密码时可以直接重扫', openRescan.status === 202, `实际 ${openRescan.status}`);
 
-    const guestVault = await fetch(`${base}/api/vault`);
-    check('访客读不到保险箱', guestVault.status === 401, `实际 ${guestVault.status}`);
+    const openVault = await fetch(`${base}/api/vault`);
+    check('没设密码时可以直接读保险箱', openVault.status === 200, `实际 ${openVault.status}`);
+
+    const setPinRes = await setAccessPin(base, '2468');
+    check(
+      '网页可以设置访问密码并自动登录',
+      setPinRes.ok && (setPinRes.headers.get('set-cookie') ?? '').includes('lanplay_admin='),
+      `实际 ${setPinRes.status}`,
+    );
+
+    const lockedWrite = await fetch(`${base}/api/rescan`, { method: 'POST' });
+    check('设了密码后匿名不能重扫', lockedWrite.status === 401, `实际 ${lockedWrite.status}`);
+
+    const lockedVault = await fetch(`${base}/api/vault`);
+    check('设了密码后匿名读不到保险箱', lockedVault.status === 401, `实际 ${lockedVault.status}`);
 
     const login = await fetch(`${base}/api/auth/login`, {
       method: 'POST',
@@ -234,14 +263,22 @@ async function main() {
     const exchange = await fetch(`${base}/?token=${token}`, { redirect: 'manual' });
     check('?token= 换取 cookie 并重定向', exchange.status === 302 && (exchange.headers.get('set-cookie') ?? '').includes('lanplay_admin='));
 
+    // 后面用例继续在开放模式下跑（分享、媒体 Range 等不需要 cookie）
+    const clearPin = await setAccessPin(base, '', cookie);
+    check('清除访问密码后恢复开放', clearPin.ok, `实际 ${clearPin.status}`);
+    const reopenedVault = await fetch(`${base}/api/vault`);
+    check('清除密码后又能直接读保险箱', reopenedVault.ok, `实际 ${reopenedVault.status}`);
+
     // ── 转码结果缓存 ────────────────────────────────
     if (ffmpegOk) {
+      await setAccessPin(base, '2468', cookie);
       const guestCache = await fetch(`${base}/api/rendition`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: a.id }),
       });
-      check('访客不能排缓存任务（要花 CPU）', guestCache.status === 401, `实际 ${guestCache.status}`);
+      check('设了密码后匿名不能排缓存任务（要花 CPU）', guestCache.status === 401, `实际 ${guestCache.status}`);
+      await setAccessPin(base, '', cookie);
 
       const session1 = await fetch(`${base}/api/transcode`, {
         method: 'POST',
@@ -337,12 +374,14 @@ async function main() {
     check('二维码接口返回 SVG', qr.ok && qrBody.startsWith('<svg'), qrBody.slice(0, 40));
 
     // ── 剪辑 ─────────────────────────────────────────────────
+    await setAccessPin(base, '2468', cookie);
     const guestClip = await fetch(`${base}/api/clips`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: '访客剪辑', segments: [{ itemId: a.id, start: 1, end: 2 }] }),
+      body: JSON.stringify({ title: '匿名剪辑', segments: [{ itemId: a.id, start: 1, end: 2 }] }),
     });
-    check('访客不能创建剪辑（剪辑是共享状态）', guestClip.status === 401, `实际 ${guestClip.status}`);
+    check('设了密码后匿名不能创建剪辑（剪辑是共享状态）', guestClip.status === 401, `实际 ${guestClip.status}`);
+    await setAccessPin(base, '', cookie);
 
     const clipRes = await fetch(`${base}/api/clips`, {
       method: 'POST',
@@ -362,6 +401,132 @@ async function main() {
     if (clipSubIndex >= 0) {
       const vtt = await fetch(`${base}/api/subs/${clip.clip.id}/${clipSubIndex}`).then((r) => r.text());
       check('剪辑字幕按片段时间轴裁切', vtt.startsWith('WEBVTT') && vtt.includes('冒烟字幕'), JSON.stringify(vtt.slice(0, 80)));
+    }
+
+    // ── 移动：剪辑/进度/字幕跟着走 ────────────────
+    const movedDir = path.join(tmp, 'moved');
+    await fsp.mkdir(movedDir, { recursive: true });
+    const moveRes = await fetch(`${base}/api/item/${a.id}/move`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', cookie },
+      body: JSON.stringify({ dir: movedDir }),
+    });
+    const moveBody = await moveRes.json().catch(() => null);
+    check('移动请求返回任务', moveRes.ok && typeof moveBody?.job?.itemId === 'string', JSON.stringify(moveBody));
+
+    let moveJob = moveBody?.job ?? null;
+    for (let i = 0; i < 100 && moveJob && moveJob.phase !== 'done' && moveJob.phase !== 'error'; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      const st = await json(base, '/api/item/move');
+      moveJob = st.data?.job ?? moveJob;
+    }
+    check('移动完成', moveJob?.phase === 'done', JSON.stringify(moveJob));
+
+    const movedFile = path.join(movedDir, 'Smoke.A.2020.mp4');
+    check('文件真的拷到了新目录', await fsp.stat(movedFile).then(() => true).catch(() => false));
+    check('原位置不再有文件', !(await fsp.stat(path.join(media, 'Smoke.A.2020.mp4')).then(() => true).catch(() => false)));
+    check('外挂字幕跟着搬', await fsp.stat(path.join(movedDir, 'Smoke.A.2020.chs.srt')).then(() => true).catch(() => false));
+
+    let movedItem = null;
+    for (let i = 0; i < 40; i++) {
+      const lib = await json(base, '/api/library');
+      movedItem = (lib.data?.items ?? []).find((x) => x.name === 'Smoke.A.2020.mp4');
+      if (movedItem) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    check('搬到媒体目录外仍留在库里（自动登记为原位添加）', movedItem?.source === 'link', JSON.stringify(movedItem?.source));
+
+    const clipAfterMove = await json(base, `/api/clip/${clip.clip.id}`);
+    const segTitle = clipAfterMove.data?.segments?.[0]?.title ?? '';
+    check('移动后剪辑仍指向源片', Boolean(segTitle) && !segTitle.includes('已移除'), `segment=${JSON.stringify(clipAfterMove.data?.segments?.[0] ?? null)}`);
+    const clipProbeAfter = await json(base, `/media/${clip.clip.id}?probe=1`);
+    check('移动后剪辑仍能拼出虚拟 MP4', clipProbeAfter.data?.ok === true, JSON.stringify(clipProbeAfter.data));
+
+    // ── 在资源管理器里搬（外部移动）：靠指纹认回旧 id ──
+    const subDir = path.join(media, 'sub');
+    await fsp.mkdir(subDir, { recursive: true });
+    const libNow = await json(base, '/api/library');
+    const b = (libNow.data?.items ?? []).find((x) => x.name === 'Smoke.B.2020.mp4');
+    if (b) {
+      const bClip = await fetch(`${base}/api/clips`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie },
+        body: JSON.stringify({ title: 'B 剪辑', segments: [{ itemId: b.id, start: 1, end: 2 }] }),
+      }).then((r) => r.json());
+
+      await fsp.rename(path.join(media, 'Smoke.B.2020.mp4'), path.join(subDir, 'Smoke.B.2020.mp4'));
+      await fetch(`${base}/api/rescan`, { method: 'POST' });
+
+      let movedB = null;
+      for (let i = 0; i < 60; i++) {
+        const lib = await json(base, '/api/library');
+        movedB = (lib.data?.items ?? []).find((x) => x.name === 'Smoke.B.2020.mp4' && x.rel.includes('sub'));
+        if (movedB) break;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      check('外部移动后条目换了新 id（子目录里的副本）', Boolean(movedB) && movedB.id !== b.id, `${b.id} → ${movedB?.id}`);
+
+      const bSeg = (await json(base, `/api/clip/${bClip.clip?.id}`)).data?.segments?.[0]?.title ?? '';
+      check('外部移动后剪辑被自动认回', Boolean(bSeg) && !bSeg.includes('已移除'), `segment=${bSeg}`);
+
+      // 搬回去，后面的断言还要用 media/Smoke.B.2020.mp4
+      await fsp.rename(path.join(subDir, 'Smoke.B.2020.mp4'), path.join(media, 'Smoke.B.2020.mp4'));
+      await fetch(`${base}/api/rescan`, { method: 'POST' });
+      for (let i = 0; i < 60; i++) {
+        const lib = await json(base, '/api/library');
+        if ((lib.data?.items ?? []).some((x) => x.rel === 'Smoke.B.2020.mp4' && !lib.data?.scanning)) break;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+
+    // ── 「原位添加」的条目被外部搬走：旧路径还留在登记表里，
+    //    不能被当成「它还在」，否则剪缉永远认不回来（回归用例）
+    const outsideDir = path.join(tmp, 'outside');
+    await fsp.mkdir(outsideDir, { recursive: true });
+    const outsideFile = path.join(outsideDir, 'L.Extern.2022.mp4');
+    await fsp.copyFile(path.join(media, 'Smoke.B.2020.mp4'), outsideFile);
+    await fetch(`${base}/api/vault/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths: [outsideFile], store: false }),
+    });
+
+    let linkItem = null;
+    for (let i = 0; i < 40; i++) {
+      const lib = await json(base, '/api/library');
+      linkItem = (lib.data?.items ?? []).find((x) => x.name === 'L.Extern.2022.mp4');
+      if (linkItem) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    check('原位条目已进库（准备被外部搬走）', linkItem?.source === 'link', JSON.stringify(linkItem?.source));
+
+    if (linkItem) {
+      const lClip = await fetch(`${base}/api/clips`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', cookie },
+        body: JSON.stringify({ title: 'L 剪缉', segments: [{ itemId: linkItem.id, start: 1, end: 2 }] }),
+      }).then((r) => r.json());
+
+      const linkSub = path.join(media, 'link-moved');
+      await fsp.mkdir(linkSub, { recursive: true });
+      await fsp.rename(outsideFile, path.join(linkSub, 'L.Extern.2022.mp4'));
+      await fetch(`${base}/api/rescan`, { method: 'POST' });
+
+      let landed = null;
+      for (let i = 0; i < 60; i++) {
+        const lib = await json(base, '/api/library');
+        landed = (lib.data?.items ?? []).find((x) => x.name === 'L.Extern.2022.mp4' && x.source === 'library');
+        if (landed && !lib.data?.scanning) break;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      check('搬进媒体目录后变回普通条目', landed?.source === 'library', JSON.stringify(landed?.source));
+
+      const lSeg = (await json(base, `/api/clip/${lClip.clip?.id}`)).data?.segments?.[0]?.title ?? '';
+      check('原位条目被外部搬走后剪缉仍能认回', Boolean(lSeg) && !lSeg.includes('已移除'), `segment=${lSeg}`);
+
+      const linksNow = await json(base, '/api/library');
+      const stillLinked = (linksNow.data?.items ?? []).some((x) => x.name === 'L.Extern.2022.mp4' && x.source === 'link');
+      check('旧的原位登记不再重复出现', !stillLinked);
     }
 
     // ── 上传 ─────────────────────────────────────────────────
@@ -390,6 +555,102 @@ async function main() {
     });
     const escaped = await fsp.stat(path.join(tmp, 'escape.mp4')).catch(() => null);
     check('上传不能穿越目录', !escaped && traversal.ok, `逃逸文件存在？${Boolean(escaped)}`);
+
+    // ── 原位添加：文件不动，删库也不删文件 ───────────────────
+    const linkedDir = path.join(tmp, 'linked');
+    await fsp.mkdir(linkedDir, { recursive: true });
+    const linkedFile = path.join(linkedDir, '原位 视频.mp4');
+    await fsp.copyFile(movedFile, linkedFile);
+    await fsp.copyFile(path.join(movedDir, 'Smoke.A.2020.chs.srt'), path.join(linkedDir, '原位 视频.chs.srt'));
+    const linkRes = await fetch(`${base}/api/vault/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths: [linkedFile], store: false }),
+    });
+    const linkBody = await linkRes.json().catch(() => null);
+    const linkFileStill = await fsp.stat(linkedFile).then(() => true).catch(() => false);
+    check('原位添加不移动原文件', linkRes.ok && linkBody?.linked?.length === 1 && linkFileStill, JSON.stringify(linkBody));
+
+    let linkedItem = null;
+    for (let i = 0; i < 40; i++) {
+      const lib = await json(base, '/api/library');
+      linkedItem = (lib.data?.items ?? []).find((x) => x.name === '原位 视频.mp4');
+      if (linkedItem) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    check('原位条目出现在媒体库', linkedItem?.source === 'link' && linkedItem?.root === '原位添加', JSON.stringify(linkedItem));
+    check('原位条目能配对同目录外挂字幕', (linkedItem?.subs ?? []).some((s) => s.kind === 'sidecar'), JSON.stringify(linkedItem?.subs));
+
+    if (linkedItem) {
+      const unlinked = await fetch(`${base}/api/item/${linkedItem.id}`, { method: 'DELETE' });
+      check('从媒体库移出原位条目', unlinked.ok, `实际 ${unlinked.status}`);
+      check('移出后原文件还在', await fsp.stat(linkedFile).then(() => true).catch(() => false));
+      let gone = false;
+      for (let i = 0; i < 40; i++) {
+        const lib = await json(base, '/api/library');
+        if (!(lib.data?.items ?? []).some((x) => x.name === '原位 视频.mp4')) {
+          gone = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      check('移出后媒体库不再显示', gone);
+    }
+
+
+    // ── 自动收纳跟随「存入保险箱」开关 ───────────────────────
+    autoWatchDir = path.join(ROOT, '.tmp', `smoke-auto-${process.pid}`);
+    await fsp.mkdir(autoWatchDir, { recursive: true });
+    const old = new Date(Date.now() - 60_000);
+    const autoLinkFile = path.join(autoWatchDir, '自动加入.2024.mp4');
+    await fsp.copyFile(path.join(media, 'Smoke.B.2020.mp4'), autoLinkFile);
+    await fsp.utimes(autoLinkFile, old, old);
+
+    const modeRes = await fetch(`${base}/api/vault/mode`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ store: false }),
+    });
+    const vaultMode = await json(base, '/api/vault');
+    check('保存「不存入保险箱」并持久化', modeRes.ok && vaultMode.data?.storeToVault === false, JSON.stringify(vaultMode.data?.storeToVault));
+
+    const watchRes = await fetch(`${base}/api/vault/watch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: autoWatchDir, recursive: false }),
+    });
+    check('加入监视目录', watchRes.ok, `实际 ${watchRes.status}`);
+
+    let autoItem = null;
+    const collectLink = await fetch(`${base}/api/vault/collect`, { method: 'POST' });
+    for (let i = 0; i < 40; i++) {
+      const lib = await json(base, '/api/library');
+      autoItem = (lib.data?.items ?? []).find((x) => x.name === '自动加入.2024.mp4');
+      if (autoItem) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    check('自动收纳按开关原位加入媒体库', collectLink.ok && autoItem?.source === 'link', JSON.stringify(autoItem));
+    check('自动收纳没有搬走原文件', await fsp.stat(autoLinkFile).then(() => true).catch(() => false));
+
+    // 切回「存入保险箱」：同一监视目录的新文件会被移动
+    await fetch(`${base}/api/vault/mode`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ store: true }),
+    });
+    const autoVaultFile = path.join(autoWatchDir, '自动收纳.2024.mp4');
+    await fsp.copyFile(path.join(media, 'Smoke.B.2020.mp4'), autoVaultFile);
+    await fsp.utimes(autoVaultFile, old, old);
+    const collectVault = await fetch(`${base}/api/vault/collect`, { method: 'POST' });
+    check('切回存入保险箱后自动收纳会移动原文件', collectVault.ok && !(await fsp.stat(autoVaultFile).then(() => true).catch(() => false)));
+
+    await fetch(`${base}/api/vault/watch?path=${encodeURIComponent(autoWatchDir)}`, { method: 'DELETE' });
+    if (autoItem) await fetch(`${base}/api/item/${autoItem.id}`, { method: 'DELETE' });
+    await fetch(`${base}/api/vault/mode`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ store: false }),
+    });
 
     // ── 目录即时发现 ─────────────────────────────────────────
     if (ffmpegOk) {
@@ -429,6 +690,7 @@ async function main() {
       await res.arrayBuffer();
     }
   } finally {
+    if (autoWatchDir) await fsp.rm(autoWatchDir, { recursive: true, force: true }).catch(() => {});
     proc.kill();
     await new Promise((r) => setTimeout(r, 300));
     if (KEEP) {

@@ -557,6 +557,7 @@ function cardHTML(item, variant) {
   if (ep) meta.push(ep);
   if (res) meta.push(res);
   if (item.source === 'clip') meta.push(`${item.duration > 0 ? fmtTime(item.duration) : ''}`.trim());
+  if (item.source === 'link') meta.push('原位');
   if (variant === 'rail' && p && p.duration > 0) meta.push(fmtRemain(p.position, p.duration));
   else if (finished) meta.push('已看完');
   else if (item.size) meta.push(fmtSize(item.size));
@@ -629,7 +630,7 @@ function emptyHTML() {
   if (state.locked) {
     return `${icon('lock')}
       <h3>保险箱内容需要解锁</h3>
-      <p>媒体库里还有视频在保险箱里。输入管理 PIN 或启动令牌后就能看到。</p>
+      <p>媒体库里还有视频在保险箱里。输入访问密码或启动令牌后就能看到。</p>
       <button class="btn btn--primary" id="emptyUnlock" type="button" style="margin-top:16px">解锁</button>`;
   }
   if (state.error) {

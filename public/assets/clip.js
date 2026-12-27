@@ -70,6 +70,8 @@ export function createClipPanel(opts) {
   const listEl = $('clipList');
   const totalEl = $('clipTotal');
   const playLink = /** @type {HTMLAnchorElement} */ ($('clipPlay'));
+  const doneBtn = /** @type {HTMLButtonElement} */ ($('clipDone'));
+  const delBtn = /** @type {HTMLButtonElement} */ ($('clipDelete'));
 
   /** @type {string} */
   let clipId = String(store.get('clipDraft', '') || '');
@@ -87,12 +89,13 @@ export function createClipPanel(opts) {
   aBtn.addEventListener('click', () => mark('a'));
   bBtn.addEventListener('click', () => mark('b'));
   addBtn.addEventListener('click', () => void addSegment());
+  doneBtn.addEventListener('click', () => void finish());
   $('clipClose').addEventListener('click', () => hide());
 
   titleInput.addEventListener('change', () => {
-    if (!clipId) return;
+    if (!clipId || !detail) return;
     const title = titleInput.value.trim();
-    if (!title || !detail || title === detail.clip.title) return;
+    if (!title || title === detail.clip.title) return;
     void send(`/api/clip/${clipId}`, { title })
       .then((res) => {
         detail = /** @type {ClipDetail} */ (res);
@@ -116,7 +119,7 @@ export function createClipPanel(opts) {
     if (!detail || !detail.segments.length) ev.preventDefault();
   });
 
-  $('clipDelete').addEventListener('click', async () => {
+  delBtn.addEventListener('click', async () => {
     if (!clipId) return;
     const answer = await opts.ask({
       title: '删除这条剪辑？',
@@ -128,9 +131,7 @@ export function createClipPanel(opts) {
     if (answer === null) return;
     try {
       await send(`/api/item/${clipId}`, undefined, 'DELETE');
-      clipId = '';
-      store.set('clipDraft', '');
-      detail = null;
+      clearDraft();
       hide();
       opts.toast('剪辑已删除');
     } catch (err) {
@@ -152,7 +153,7 @@ export function createClipPanel(opts) {
     return out;
   }
 
-  /** 打开面板（第一次打开时才真正建项目） */
+  /** 打开面板：有草稿就接着编，没有就空白面板 */
   async function show() {
     visible = true;
     panel.hidden = false;
@@ -165,6 +166,33 @@ export function createClipPanel(opts) {
     if (pollTimer) window.clearTimeout(pollTimer);
   }
 
+  /** 把这条剪辑从面板上放下（服务端数据不动）；下次打开剪刀就是新的一条 */
+  function clearDraft() {
+    clipId = '';
+    store.set('clipDraft', '');
+    detail = null;
+    markA = null;
+    markB = null;
+    titleInput.value = '';
+  }
+
+  /** 完成：片段在加入时就已经存到服务端了，这里只结束草稿 */
+  async function finish() {
+    if (busy) return;
+    const count = detail?.segments.length ?? 0;
+    const title = detail?.clip.title ?? '';
+    busy = true;
+    try {
+      // 旧版本点开面板就会建项目，0 段的空壳顺手清掉，别留在库里
+      if (clipId && count === 0) await send(`/api/item/${clipId}`, undefined, 'DELETE').catch(() => {});
+    } finally {
+      busy = false;
+    }
+    clearDraft();
+    hide();
+    opts.toast(count ? `已保存「${title}」· ${count} 段，可以剪下一段了` : '已结束，没有留下片段');
+  }
+
   function toggle() {
     if (visible) hide();
     else void show();
@@ -172,26 +200,23 @@ export function createClipPanel(opts) {
 
   async function ensure() {
     if (busy) return;
+    if (!clipId) {
+      detail = null;
+      render();
+      return;
+    }
     busy = true;
     try {
-      if (clipId) {
-        try {
-          detail = /** @type {ClipDetail} */ (await getJSON(`/api/clip/${clipId}`));
-          render();
-          return;
-        } catch {
-          clipId = '';
-          store.set('clipDraft', '');
-        }
-      }
-      const created = await send('/api/clips', {});
-      clipId = created.clip.id;
-      store.set('clipDraft', clipId);
       detail = /** @type {ClipDetail} */ (await getJSON(`/api/clip/${clipId}`));
       render();
     } catch (err) {
-      opts.toast(`剪辑面板打开失败：${err instanceof Error ? err.message : err}`);
-      hide();
+      // 只有“真的不存在”才丢草稿；网络抖动留着下次再试
+      if (err instanceof Error && err.message.startsWith('404')) {
+        clearDraft();
+      } else {
+        opts.toast(`读取剪辑失败：${err instanceof Error ? err.message : err}`);
+      }
+      render();
     } finally {
       busy = false;
     }
@@ -199,7 +224,7 @@ export function createClipPanel(opts) {
 
   /** @param {'a'|'b'} which */
   function mark(which) {
-    // 先把当前播放位置抓下来，别被建项目的网络往返拖走
+    // 先把当前播放位置抓下来，别被加载草稿的网络往返拖走
     const t = Math.max(0, Math.round(opts.getTime() * 10) / 10);
     if (!visible) {
       void show().then(() => applyMark(which, t));
@@ -231,17 +256,26 @@ export function createClipPanel(opts) {
   }
 
   async function addSegment() {
-    if (!clipId || markA == null || markB == null) return;
-    if (busy) return;
+    if (markA == null || markB == null || busy) return;
     busy = true;
     addBtn.disabled = true;
     try {
-      const res = await send(`/api/clip/${clipId}/segments`, {
-        itemId: opts.itemId(),
-        start: markA,
-        end: markB,
-      });
-      detail = /** @type {ClipDetail} */ (res);
+      const itemId = opts.itemId();
+      /** @type {ClipDetail} */
+      let res;
+      if (clipId) {
+        res = await send(`/api/clip/${clipId}/segments`, { itemId, start: markA, end: markB });
+      } else {
+        // 第一段才真正建项目：只开面板不落库，媒体库里就不会堆 0 段的空剪辑
+        const created = await send('/api/clips', {
+          title: titleInput.value.trim(),
+          segments: [{ itemId, start: markA, end: markB }],
+        });
+        clipId = created.clip.id;
+        store.set('clipDraft', clipId);
+        res = /** @type {ClipDetail} */ (created);
+      }
+      detail = res;
       markA = null;
       markB = null;
       render();
@@ -286,23 +320,23 @@ export function createClipPanel(opts) {
   }
 
   function render() {
-    if (!detail) return;
-    titleInput.value = detail.clip.title;
-    playLink.href = `/watch/${detail.clip.id}`;
-    const count = detail.segments.length;
+    if (detail) titleInput.value = detail.clip.title;
+    playLink.href = detail ? `/watch/${detail.clip.id}` : '#';
+    const count = detail?.segments.length ?? 0;
     playLink.classList.toggle('is-disabled', count === 0);
     playLink.setAttribute('aria-disabled', String(count === 0));
-    if (detail.pending) {
+    delBtn.disabled = !clipId;
+    if (detail?.pending) {
       totalEl.textContent = detail.pending.message;
-    } else if (count) {
+    } else if (detail && count) {
       totalEl.textContent = `${count} 段 · ${fmtTime(detail.duration)}${detail.mode === 'encode' ? ' · 统一参数' : ''}`;
     } else {
       totalEl.textContent = '还没有片段';
     }
-    totalEl.title = detail.error ?? '';
+    totalEl.title = detail?.error ?? '';
     schedulePoll();
 
-    if (!count) {
+    if (!detail || !count) {
       listEl.innerHTML = '<li class="clip-empty">在当前视频里标出起点和终点，就能攒成一条新片。</li>';
     } else {
       listEl.innerHTML = detail.segments
@@ -346,6 +380,8 @@ export function createClipPanel(opts) {
     toggle,
     /** @param {'a'|'b'} which */
     mark,
+    /** Enter：把当前 A→B 加进剪辑；没标全就什么都不做 */
+    add: addSegment,
     /** @returns {boolean} */
     get visible() {
       return visible;

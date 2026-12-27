@@ -7,6 +7,7 @@ import { icon, esc, fmtTime, fmtSize, epLabel, resolutionLabel, getJSON, postJSO
 import { createToast, createHud, copyText } from './ui.js';
 import { mediaUrl, posterUrl, previewUrl, subUrl } from './media.js';
 import { createClipPanel } from './clip.js';
+import { openMoveDialog } from './move.js';
 import { mountBookmarksBar } from './bookmarks-bar.js';
 import { seriesKeyOf, compareEpisodes } from './series-model.js';
 
@@ -276,6 +277,7 @@ function renderMeta() {
   /** @type {string[]} */
   const bits = [];
   if (item.source === 'clip') bits.push('剪辑');
+  if (item.source === 'link') bits.push('原位');
   if (state.mode === 'hls') bits.push(`转码 ${qualityLabel(state.quality)}`);
   if (state.mode === 'cache') bits.push(`缓存直读 ${qualityLabel(state.quality)}`);
   if (item.year) bits.push(String(item.year));
@@ -1197,6 +1199,10 @@ function bindGlobalEvents() {
     closeMenus();
     void renameCurrent();
   });
+  $('moveBtn').addEventListener('click', () => {
+    closeMenus();
+    void moveCurrent();
+  });
   $('deleteBtn').addEventListener('click', () => {
     closeMenus();
     void deleteCurrent();
@@ -1650,6 +1656,7 @@ const HELP_ROWS = [
   ['F', '全屏'],
   ['C', '开关字幕'],
   ['[ / ]', '标剪辑入点 / 出点'],
+  ['Enter', '把标好的片段加入剪辑'],
   [', / .', '减速 / 加速'],
   ['0 – 9', '跳到 0% – 90%'],
   ['?', '打开这份快捷键表'],
@@ -1724,8 +1731,10 @@ async function toggleFullscreen() {
 /** 进全屏后锁横屏：只在手机/平板上试，桌面不管 */
 async function lockLandscape() {
   try {
-    if (isTouchUI() && typeof screen.orientation?.lock === 'function') {
-      await screen.orientation.lock('landscape');
+    // Screen Orientation 的 lock() 在 TS 的 DOM 定义里可能缺失，运行时存在即可
+    const orientation = /** @type {any} */ (screen.orientation);
+    if (isTouchUI() && typeof orientation?.lock === 'function') {
+      await orientation.lock('landscape');
     }
   } catch {
     /* 不支持就保持原方向全屏，不打扰 */
@@ -2217,7 +2226,10 @@ function layoutControls() {
   }
 }
 
-/** 锁屏防误触：锁定时只留侧边栏的解锁按钮，手势和点击全部忽略 */
+/**
+ * 锁屏防误触：锁定时只留侧边栏的解锁按钮，手势和点击全部忽略
+ * @param {boolean} locked
+ */
 function setLocked(locked) {
   state.locked = locked;
   stage.classList.toggle('is-locked', locked);
@@ -2443,17 +2455,45 @@ async function renameCurrent() {
   }
 }
 
+/**
+ * 把视频搬到别的目录：磁盘上真的动，剪辑/进度/字幕跟着走（服务端 remap）。
+ * 跨盘要复制几十 GB，所以进度在弹层里看，关掉也不会中断。
+ */
+async function moveCurrent() {
+  const item = state.item;
+  if (!item) return;
+  if (item.source === 'clip') {
+    toast('剪辑是虚拟的，没有原文件可以移动');
+    return;
+  }
+  if (item.source === 'vault') {
+    toast('保险箱里的文件请用「还原」搬回磁盘');
+    return;
+  }
+  await flushProgress();
+  await openMoveDialog({
+    item,
+    onDone: (job) => {
+      if (job.newId && job.newId !== item.id) location.replace(`/watch/${job.newId}`);
+      else location.reload();
+    },
+  });
+}
+
 async function deleteCurrent() {
   const item = state.item;
   if (!item) return;
   const isClip = item.source === 'clip';
+  const isLink = item.source === 'link';
   const answer = await askSheet({
-    title: isClip ? '删除这条剪辑？' : '删除这个视频？',
+    title: isClip ? '删除这条剪辑？' : isLink ? '从媒体库移出？' : '删除这个视频？',
     note: isClip
       ? `「${item.title}」会被删除，源视频和其他剪辑不受影响。`
-      : `「${item.title}」会被移到 .trash 目录，需要时可以手动找回。`,
+      : isLink
+        ? `「${item.title}」只会从媒体库移出，原文件留在原位，不会被删除。`
+        : `「${item.title}」会被移到 .trash 目录，需要时可以手动找回。`,
     value: null,
-    okText: '删除',
+    okText: isLink ? '移出' : '删除',
     danger: true,
   });
   if (answer === null) return;
@@ -2630,6 +2670,13 @@ function onKeyDown(ev) {
     case ']':
       ev.preventDefault();
       if (state.item?.source !== 'clip') clipPanel.mark('b');
+      break;
+    case 'Enter':
+      // 焦点在按钮/链接上时保留浏览器原生激活，别和“设入点”按钮抢 Enter
+      if (clipPanel.visible && state.item?.source !== 'clip' && !target.closest('button, a')) {
+        ev.preventDefault();
+        void clipPanel.add();
+      }
       break;
     case 'l':
     case 'L':

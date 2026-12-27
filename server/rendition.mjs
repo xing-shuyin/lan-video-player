@@ -144,6 +144,32 @@ export class Renditions {
   }
 
   /**
+   * 条目换了 id（改名 / 移动）后，把已有缓存迁到新键名下，不用重新转一遍。
+   * 键里的 size/mtime 取缓存自己的记录：源文件如果被动过，本来就不该命中。
+   * @param {string} oldId
+   * @param {string} newId
+   */
+  async rekey(oldId, newId) {
+    if (oldId === newId) return;
+    for (const meta of [...this.#meta.values()]) {
+      if (meta.itemId !== oldId) continue;
+      const next = keyFor({ id: newId, size: meta.source.size, mtime: meta.source.mtime }, meta);
+      if (next !== meta.key && this.#meta.has(next)) {
+        await this.remove(meta.key);
+        continue;
+      }
+      this.#meta.delete(meta.key);
+      if (next !== meta.key) {
+        await fsp.rename(path.join(this.#dir, meta.key), path.join(this.#dir, next)).catch(() => {});
+        meta.key = next;
+      }
+      meta.itemId = newId;
+      this.#meta.set(next, meta);
+      await this.#writeMeta(meta).catch(() => {});
+    }
+  }
+
+  /**
    * 找一部片的现成缓存（键完全一致才算命中）
    * @param {{ id: string, size?: number, mtime?: number }} item
    * @param {{ quality?: string, mode?: string, audio?: number }} params

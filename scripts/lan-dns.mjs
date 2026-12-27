@@ -7,7 +7,7 @@
 //   node scripts/lan-dns.mjs --domain player.home [--ip 192.168.0.111] [--port 53]
 //   手机 WiFi 设置里把 DNS 改成这台电脑的 IP，即可全网用域名打开。
 //
-// 注意：53 端口要管理员权限；只在局域网地址上监听，不会跑成开放 DNS。
+// 注意：Unix 上 53 端口要 root，Windows 不限制端口；只在局域网地址上监听，不会跑成开放 DNS。
 import dgram from 'node:dgram';
 import os from 'node:os';
 
@@ -158,7 +158,7 @@ async function main() {
 main().catch((err) => {
   console.error(`\n✗ ${err instanceof Error ? err.message : err}`);
   if (String(err?.message ?? '').includes('EACCES')) {
-    console.error('  53 端口需要管理员权限：请用管理员终端运行，或加 --port 5353 测试');
+    console.error('  53 端口被占用或权限不足：Unix 要用 root；端口被占就换 --port 5353 测试');
   }
   process.exit(1);
 });

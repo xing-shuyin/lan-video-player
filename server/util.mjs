@@ -1,5 +1,7 @@
 // 通用工具：JSON 响应、请求体读取、并发池、MIME 表
 import { createHash } from 'node:crypto';
+import path from 'node:path';
+import fsp from 'node:fs/promises';
 
 /** @typedef {import('node:http').ServerResponse} ServerResponse */
 /** @typedef {import('node:http').IncomingMessage} IncomingMessage */
@@ -112,6 +114,33 @@ export class Pool {
 /** @param {number} n @param {number} min @param {number} max */
 export function clamp(n, min, max) {
   return n < min ? min : n > max ? max : n;
+}
+
+/** @param {string} file */
+export async function fileExists(file) {
+  try {
+    await fsp.access(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 同一目录里挑一个不冲突的文件名（改名、上传、移动共用）
+ * @param {string} dir
+ * @param {string} base
+ * @param {string} ext
+ * @param {string} [keep] 这个路径本身不算冲突（原地改名）
+ */
+export async function uniquePath(dir, base, ext, keep = '') {
+  let target = path.join(dir, `${base}${ext}`);
+  for (let n = 2; n <= 99; n++) {
+    if (target.toLowerCase() === keep.toLowerCase()) return target;
+    if (!(await fileExists(target))) return target;
+    target = path.join(dir, `${base} (${n})${ext}`);
+  }
+  throw new Error('同名文件太多了，换个名字');
 }
 
 /** 视频/字幕/静态资源 MIME 映射 */

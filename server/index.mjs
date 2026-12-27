@@ -12,12 +12,14 @@ import { gzipSync } from 'node:zlib';
 
 import { loadConfig, PROJECT_ROOT } from './config.mjs';
 import { Library, idForPath, VIDEO_EXTS } from './library.mjs';
+import { Identity } from './identity.mjs';
+import { Relocator } from './relocate.mjs';
 import { ProgressStore, normalizeProfileId } from './progress.mjs';
 import { Profiles } from './profiles.mjs';
 import { Thumbnails } from './thumbs.mjs';
 import { serveFile, sendStatus } from './stream.mjs';
 import { toVttText, shiftVtt, sliceVtt, sortVtt, extractEmbeddedVtt, languageLabel } from './subtitles.mjs';
-import { json, readJson, readBody, mimeFor } from './util.mjs';
+import { json, readJson, readBody, mimeFor, uniquePath } from './util.mjs';
 import { hasBinary } from './ffmpeg.mjs';
 import { Transcoder, normalizeParams } from './transcode.mjs';
 import { Renditions, keyFor } from './rendition.mjs';
@@ -25,6 +27,7 @@ import { Clips, PendingError } from './clips.mjs';
 import { ClipEncoder } from './clipencode.mjs';
 import { serveVirtual } from './virtualfile.mjs';
 import { Vault } from './vault.mjs';
+import { Links } from './links.mjs';
 import { listDrives, readDir } from './fsbrowse.mjs';
 import { Bookmarks, BookmarkError } from './bookmarks.mjs';
 import { LocalSubs } from './localsubs.mjs';
@@ -32,8 +35,11 @@ import { Auth } from './auth.mjs';
 import { qrSvg } from './qr.mjs';
 import { writeJsonAtomic } from './datastore.mjs';
 import { loadTls, describeCert } from './tls.mjs';
+import { needsAuth } from './gate.mjs';
 
 const PUBLIC_DIR = path.join(PROJECT_ROOT, 'public');
+/** 删除的文件先进这里，方便手动找回（原位添加的文件不会被移到这里） */
+const TRASH_DIR = path.join(PROJECT_ROOT, '.trash');
 
 const config = await loadConfig();
 
@@ -61,21 +67,60 @@ if (!config.roots.length) {
   process.exit(1);
 }
 
-const vault = new Vault({ dir: config.vaultDir, projectRoot: PROJECT_ROOT });
+const links = new Links({
+  dataDir: config.dataDir,
+  roots: config.roots,
+  protectedDirs: [config.vaultDir, config.dataDir, config.cacheDir, TRASH_DIR],
+});
+await links.load();
+
+const vault = new Vault({
+  dir: config.vaultDir,
+  projectRoot: PROJECT_ROOT,
+  skipProvider: (absPath) => links.has(absPath),
+  storeProvider: () => links.storeToVault,
+  linkFiles: (paths) => links.add(paths),
+  onCollected: () => scheduleRescan(),
+});
 await vault.init();
 console.log(`[vault] 保险箱目录 ${config.vaultDir}（已加隐藏属性）`);
 
 const auth = new Auth(config.dataDir);
 await auth.load();
 
+/**
+ * 开放模式（没设访问密码）所有人都算管理员：保险箱、导入、删除都不需要额外解锁。
+ * 设了访问密码后，才用 cookie / 令牌判定；密码丢失时管理令牌仍可登录。
+ * @param {http.IncomingMessage} req
+ * @param {URL} [url]
+ */
+function isAdmin(req, url) {
+  return !auth.hasPin() || auth.verify(req, url);
+}
+
 // 保险箱里的视频也是媒体库的一部分：导入完就能在首页看到、直接播
 const localsubs = new LocalSubs({ dataDir: config.dataDir, cacheDir: config.cacheDir });
 await localsubs.load();
+// 身份登记表：文件被搬到别处（包括在资源管理器里搬）后，靠指纹把旧 id 认回来
+const identity = new Identity({ dataDir: config.dataDir });
+await identity.load();
+/** @type {Relocator|null} */
+let relocator = null;
 const library = new Library({
   ...config,
   vaultProvider: () => vault.mediaItems(),
+  linksProvider: () => links.list(),
   localSubsProvider: (itemId) => localsubs.listFor(itemId),
   embeddedSubs: haveFfmpeg,
+  identity,
+  onRelink: async (pairs) => {
+    // 扫描里认回旧 id 的条目，关联数据全部迁到新 id 名下（与「移动」走同一条链）
+    for (const pair of pairs) {
+      const item = library.get(pair.newId);
+      if (!item) continue;
+      await relocator?.remapIdentity({ ...item, id: pair.oldId, absPath: pair.oldPath }, pair.newId, pair.newPath);
+    }
+  },
 });
 const progress = new ProgressStore(config.dataDir);
 const profiles = new Profiles(config.dataDir);
@@ -104,6 +149,19 @@ if (haveFfmpeg) {
 // 剪辑：纯指针优先，"参数不一致"的片段才重编码
 const encoder = new ClipEncoder({ cacheDir: config.cacheDir, transcoder });
 const clips = new Clips({ dataDir: config.dataDir, library, encoder });
+
+// 搬家 / 改名 / 换片都走这里：文件真的动了，所有按 id 存的数据一起迁
+relocator = new Relocator({
+  roots: config.roots,
+  protectedDirs: [config.vaultDir, config.dataDir, config.cacheDir, TRASH_DIR],
+  library,
+  links,
+  progress,
+  thumbs,
+  clips,
+  localsubs,
+  renditions,
+});
 
 /** 保险箱变动后重建索引（去抖，批量导入时只扫一次） */
 let rescanTimer = /** @type {NodeJS.Timeout|null} */ (null);
@@ -187,12 +245,14 @@ async function handle(req, res) {
     }
   }
 
-  if (needsAdmin(method, pathname) && !auth.verify(req, url)) {
-    return json(res, 401, { ok: false, error: '需要管理权限', auth: true });
+  // 设了访问密码就全站锁；没设时只挡管理操作（见 gate.mjs）
+  const locked = auth.hasPin();
+  if (needsAuth(method, pathname, locked) && !isAdmin(req, url)) {
+    return json(res, 401, { ok: false, error: locked ? '需要访问密码' : '需要管理权限', auth: true });
   }
 
   if (pathname === '/api/auth/status' && method === 'GET') {
-    return json(res, 200, { ok: true, admin: auth.verify(req, url), pin: auth.hasPin() });
+    return json(res, 200, { ok: true, admin: isAdmin(req, url), pin: auth.hasPin() });
   }
   if (pathname === '/api/auth/login' && method === 'POST') return apiLogin(req, res);
   if (pathname === '/api/auth/logout' && method === 'POST') {
@@ -246,6 +306,7 @@ async function handle(req, res) {
   }
   if (pathname === '/api/favicon') return apiFavicon(req, res, url);
 
+  if (pathname === '/api/item/move' && method === 'GET') return apiMoveStatus(res);
   if (pathname.startsWith('/api/item/')) {
     const rest = pathname.slice('/api/item/'.length);
     const slash = rest.indexOf('/');
@@ -253,6 +314,7 @@ async function handle(req, res) {
       const id = rest.slice(0, slash);
       const action = rest.slice(slash + 1);
       if (action === 'rename' && method === 'POST') return apiItemRename(req, res, id);
+      if (action === 'move' && method === 'POST') return apiItemMove(req, res, id);
       return sendStatus(res, 404, '未找到');
     }
     if (method === 'DELETE') return apiItemDelete(res, rest);
@@ -293,8 +355,9 @@ async function handle(req, res) {
     return serveVaultFile(req, res, pathname.slice('/api/vault/file/'.length), true);
   }
   if (pathname === '/api/vault' && method === 'GET') {
-    return json(res, 200, { ok: true, ...vault.stats(), items: vault.list() });
+    return json(res, 200, { ok: true, ...vault.stats(), items: vault.list(), storeToVault: links.storeToVault });
   }
+  if (pathname === '/api/vault/mode' && method === 'POST') return apiVaultMode(req, res);
   if (pathname === '/api/vault/import' && method === 'POST') return apiVaultImport(req, res);
   if (pathname === '/api/vault/restore' && method === 'POST') return apiVaultRestore(req, res);
   if (pathname === '/api/vault/delete' && method === 'POST') return apiVaultDelete(req, res);
@@ -324,8 +387,9 @@ async function handle(req, res) {
  */
 function apiLibrary(req, res, url) {
   const profile = profileOf(url);
-  const admin = auth.verify(req, url);
-  const items = [...library.items, ...clips.virtualItems()]
+  const admin = isAdmin(req, url);
+  const clipItems = clips.virtualItems();
+  const items = [...library.items, ...clipItems]
     .filter((item) => admin || item.source !== 'vault')
     .map((item) => publicItem(item, false, profile));
   sendJson(req, res, 200, {
@@ -336,7 +400,8 @@ function apiLibrary(req, res, url) {
     roots: [
       ...config.roots.map((r) => ({ name: r.name, path: r.path })),
       ...(vault.list().length ? [{ name: '保险箱', path: config.vaultDir }] : []),
-      ...(clips.list().length ? [{ name: '剪辑', path: 'clip://' }] : []),
+      ...(links.list().length ? [{ name: '原位添加', path: 'link://' }] : []),
+      ...(clipItems.length ? [{ name: '剪辑', path: 'clip://' }] : []),
     ],
     transcode: transcoder.capabilities(),
     locked: !admin && library.items.some((item) => item.source === 'vault'),
@@ -353,27 +418,6 @@ function apiRescan(res) {
 
 /** @type {Map<string, {count: number, reset: number}>} */
 const loginHits = new Map();
-
-/**
- * 哪些请求需要管理员：所有写操作（进度/转码除外），以及会暴露隐私的读接口。
- * @param {string} method
- * @param {string} pathname
- */
-function needsAdmin(method, pathname) {
-  if (pathname === '/api/auth/login' || pathname === '/api/auth/logout' || pathname === '/api/auth/status') return false;
-  if (method === 'GET' || method === 'HEAD') {
-    return (
-      pathname.startsWith('/api/vault') ||
-      pathname.startsWith('/api/fs/') ||
-      pathname.startsWith('/api/bookmarks') ||
-      pathname === '/api/export'
-    );
-  }
-  // 观看端必须能存进度、能按需启动转码
-  if (pathname === '/api/progress' || pathname.startsWith('/api/progress/')) return false;
-  if (pathname === '/api/transcode') return false;
-  return true;
-}
 
 /**
  * @param {http.IncomingMessage} req
@@ -409,9 +453,15 @@ async function apiLogin(req, res) {
  */
 async function apiSetPin(req, res) {
   const body = await readJson(req, 4 * 1024);
+  const hadPin = auth.hasPin();
   try {
     await auth.setPin(String(body?.pin ?? ''));
-    return json(res, 200, { ok: true, pin: auth.hasPin() });
+    /** @type {Record<string, string>} */
+    const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+    // 首次设置密码是免登录的，设完直接把这台设备登进去，否则刷新一下就又被锁在外面
+    if (!hadPin && auth.hasPin()) headers['Set-Cookie'] = auth.cookieHeader();
+    res.writeHead(200, headers);
+    return res.end(JSON.stringify({ ok: true, pin: auth.hasPin() }));
   } catch (err) {
     return json(res, 400, { ok: false, error: errorText(err) });
   }
@@ -614,7 +664,7 @@ function apiItem(req, res, url, id) {
   const profile = profileOf(url);
   const item = resolveItem(id);
   if (!item) return json(res, 404, { ok: false, error: '视频不存在' });
-  if (item.source === 'vault' && !auth.verify(req, url)) return json(res, 404, { ok: false, error: '视频不存在' });
+  if (item.source === 'vault' && !isAdmin(req, url)) return json(res, 404, { ok: false, error: '视频不存在' });
   const { prev, next } = item.source === 'clip' ? { prev: null, next: null } : library.neighbours(id);
   json(res, 200, {
     item: publicItem(item, false, profile),
@@ -628,9 +678,6 @@ function apiItem(req, res, url, id) {
 
 
 // ── 重命名 / 删除 ─────────────────────────────────────────────
-
-/** 删除的文件先进这里，方便手动找回 */
-const TRASH_DIR = path.join(PROJECT_ROOT, '.trash');
 
 /** 启动时清理：回收站超期条目 + 中断上传留下的 .part */
 async function cleanupStorage() {
@@ -676,7 +723,7 @@ async function cleanupStorage() {
  */
 function apiQueue(req, res, url) {
   const profile = profileOf(url);
-  const admin = auth.verify(req, url);
+  const admin = isAdmin(req, url);
   const items = [...library.items, ...clips.virtualItems()]
     .filter((item) => admin || item.source !== 'vault')
     .map((item) => publicItem(item, true, profile));
@@ -698,33 +745,6 @@ function safeBaseName(value) {
     .trim();
 }
 
-/** @param {string} file */
-async function fileExists(file) {
-  try {
-    await fsp.access(file);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 同一目录里挑一个不冲突的文件名
- * @param {string} dir
- * @param {string} base
- * @param {string} ext
- * @param {string} keep 这个路径本身不算冲突（原地改名）
- */
-async function uniquePath(dir, base, ext, keep = '') {
-  let target = path.join(dir, `${base}${ext}`);
-  for (let n = 2; n <= 99; n++) {
-    if (target.toLowerCase() === keep.toLowerCase()) return target;
-    if (!(await fileExists(target))) return target;
-    target = path.join(dir, `${base} (${n})${ext}`);
-  }
-  throw new Error('同名文件太多了，换个名字');
-}
-
 /**
  * 视频改名后，把同名的外挂字幕跟着改，否则字幕就配不上了
  * @param {import('./library.mjs').MediaItem} item
@@ -744,15 +764,7 @@ async function renameSidecars(item, newBase) {
 }
 
 /**
- * 把条目相关的进度搬到新 ID 名下
- * @param {string} oldId
- * @param {string} newId
- */
-function migrateProgress(oldId, newId) {
-  progress.renameItem(oldId, newId);
-}
-
-/**
+ * 删除前把文件送进 .trash
  * @param {string} src
  * @param {string} name
  */
@@ -801,21 +813,42 @@ async function apiItemRename(req, res, id) {
     if (target.toLowerCase() !== item.absPath.toLowerCase()) {
       await fsp.rename(item.absPath, target);
       await renameSidecars(item, path.basename(target).replace(/\.[^.]+$/, ''));
-      await thumbs.renameSidecar(item.absPath, target).catch(() => {});
     }
 
     const newId = idForPath(target);
-    if (newId !== id) {
-      migrateProgress(id, newId);
-      await thumbs.rename(id, newId);
-      await clips.remapItem(id, newId);
-      await localsubs.rename(id, newId);
-    }
+    await relocator?.remapIdentity(item, newId, target);
     await library.startScan();
     return json(res, 200, { ok: true, id: newId, title: base });
   } catch (err) {
     return json(res, 400, { ok: false, error: errorText(err) });
   }
+}
+
+/**
+ * POST /api/item/<id>/move { dir }
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ * @param {string} id
+ */
+async function apiItemMove(req, res, id) {
+  const body = await readJson(req, 8 * 1024);
+  const dir = typeof body?.dir === 'string' ? body.dir.trim() : '';
+  if (!dir) return json(res, 400, { ok: false, error: '没选目标目录' });
+  if (!relocator) return json(res, 503, { ok: false, error: '服务还没就绪，稍后再试' });
+  try {
+    const job = await relocator.start(id, dir);
+    return json(res, 200, { ok: true, job });
+  } catch (err) {
+    return json(res, 400, { ok: false, error: errorText(err) });
+  }
+}
+
+/**
+ * GET /api/item/move → 当前/最近一次移动的进度（跨盘复制时前端轮询它）
+ * @param {http.ServerResponse} res
+ */
+function apiMoveStatus(res) {
+  return json(res, 200, { ok: true, job: relocator?.status() ?? null });
 }
 
 /**
@@ -838,6 +871,9 @@ async function apiItemDelete(res, id) {
       await moveToTrash(vault.storedPath(item), item.name);
       await fsp.rm(path.dirname(vault.storedPath(item)), { recursive: true, force: true }).catch(() => {});
       await vault.forget([id]);
+    } else if (item.source === 'link') {
+      // 原位添加的删除 = 只移出媒体库，原文件留在原地不动
+      await links.suppress(item.absPath);
     } else {
       await moveToTrash(item.absPath, item.name);
     }
@@ -848,7 +884,7 @@ async function apiItemDelete(res, id) {
     await localsubs.forget(id);
     const touched = await clips.dropItem(id);
     await library.startScan();
-    return json(res, 200, { ok: true, clips: touched, trashed: true });
+    return json(res, 200, { ok: true, clips: touched, trashed: item.source !== 'link', unlinked: item.source === 'link' });
   } catch (err) {
     return json(res, 500, { ok: false, error: errorText(err) });
   }
@@ -910,7 +946,7 @@ async function apiClipCreate(req, res) {
   const body = await readJson(req, 16 * 1024);
   try {
     const clip = await clips.create({ title: body?.title, segments: body?.segments });
-    return json(res, 200, { ok: true, clip: clipSummary(clip) });
+    return json(res, 200, { ok: true, ...(await clips.detail(clip.id)) });
   } catch (err) {
     return json(res, 400, { ok: false, error: errorText(err) });
   }
@@ -1317,7 +1353,7 @@ async function apiSubs(req, res, url, parts) {
   const [id, rawIndex] = parts;
   const item = id ? resolveItem(id) : null;
   if (!item) return sendStatus(res, 404, '视频不存在');
-  if (item.source === 'vault' && !auth.verify(req, url)) return sendStatus(res, 403, '保险箱内容需要管理权限');
+  if (item.source === 'vault' && !isAdmin(req, url)) return sendStatus(res, 403, '保险箱内容需要管理权限');
   const index = Number.parseInt(rawIndex ?? '', 10);
   const sub = Number.isInteger(index) ? item.subs[index] : undefined;
   if (!sub) return sendStatus(res, 404, '字幕不存在');
@@ -1366,7 +1402,7 @@ async function apiTranscode(req, res) {
   const item = library.get(typeof body?.id === 'string' ? body.id : '');
   if (!item) return json(res, 404, { ok: false, error: '视频不存在' });
   // 保险箱的转码会话也不能对访客开放，否则等于绕过媒体鉴权
-  if (item.source === 'vault' && !auth.verify(req)) return json(res, 404, { ok: false, error: '视频不存在' });
+  if (item.source === 'vault' && !isAdmin(req)) return json(res, 404, { ok: false, error: '视频不存在' });
   if (!transcoder.available) return json(res, 503, { ok: false, error: transcoder.note });
 
   try {
@@ -1447,7 +1483,7 @@ async function apiRenditionQueue(req, res) {
   const body = await readJson(req, 8 * 1024);
   const item = library.get(typeof body?.id === 'string' ? body.id : '');
   if (!item) return json(res, 404, { ok: false, error: '视频不存在' });
-  if (item.source === 'vault' && !auth.verify(req)) return json(res, 404, { ok: false, error: '视频不存在' });
+  if (item.source === 'vault' && !isAdmin(req)) return json(res, 404, { ok: false, error: '视频不存在' });
   if (!transcoder.available) return json(res, 503, { ok: false, error: transcoder.note });
 
   try {
@@ -1492,7 +1528,7 @@ async function serveRendition(req, res, url, rest) {
   const meta = renditions.get(key);
   if (!meta) return sendStatus(res, 404, '缓存不存在');
   // 保险箱的成片也是私密内容，和 /media 一样要管理权限
-  if (meta.vault && !auth.verify(req, url)) return sendStatus(res, 403, '保险箱内容需要管理权限');
+  if (meta.vault && !isAdmin(req, url)) return sendStatus(res, 403, '保险箱内容需要管理权限');
   const file = renditions.fileFor(key, name);
   if (!file) return sendStatus(res, 403, '非法文件名');
 
@@ -1540,15 +1576,8 @@ async function apiRenditionReplace(req, res) {
     await renditions.remove(key);
 
     const newId = idForPath(target);
-    if (newId !== item.id) {
-      migrateProgress(item.id, newId);
-      await thumbs.rename(item.id, newId);
-      await clips.remapItem(item.id, newId);
-      await localsubs.rename(item.id, newId);
-    }
+    await relocator?.remapIdentity(item, newId, target);
     await library.startScan();
-
-    console.log(`[rendition] ${item.name} → ${path.basename(target)}（原文件已进回收站）`);
     return json(res, 200, { ok: true, id: newId, name: path.basename(target), trashed: true });
   } catch (err) {
     await fsp.rm(staging, { force: true }).catch(() => {});
@@ -1562,14 +1591,38 @@ async function apiRenditionReplace(req, res) {
  * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
  */
+async function apiVaultMode(req, res) {
+  const body = await readJson(req, 4 * 1024);
+  const store = body?.store === true;
+  await links.setStoreToVault(store);
+  return json(res, 200, { ok: true, storeToVault: links.storeToVault });
+}
+
+/**
+ * POST /api/vault/import { paths, store }
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ */
 async function apiVaultImport(req, res) {
   const body = await readJson(req, 256 * 1024);
   const paths = Array.isArray(body?.paths) ? body.paths.filter((/** @type {unknown} */ p) => typeof p === 'string' && p) : [];
   if (!paths.length) return json(res, 400, { ok: false, error: '没有要导入的文件' });
   if (paths.length > 500) return json(res, 400, { ok: false, error: '一次最多导入 500 个文件' });
 
+  // 不存入保险箱：只登记路径，文件留在原位（删库不删文件）
+  if (body?.store === false || (body?.store === undefined && !links.storeToVault)) {
+    const linked = await links.add(paths);
+    if (linked.ok.length) scheduleRescan();
+    console.log(`[links] 原位添加 ${linked.ok.length} 个，失败 ${linked.failed.length} 个`);
+    return json(res, 200, { ok: true, linked: linked.ok, failed: linked.failed });
+  }
+
   const result = await vault.importPaths(paths);
-  if (result.ok.length) scheduleRescan();
+  if (result.ok.length) {
+    // 文件已经搬进保险箱，原来的原位登记要一起清掉，不然会留下失效条目
+    await links.removeMany(result.ok.map((item) => item.originalPath));
+    scheduleRescan();
+  }
   console.log(`[vault] 导入 ${result.ok.length} 个，失败 ${result.failed.length} 个`);
   return json(res, 200, { ok: true, imported: result.ok, failed: result.failed });
 }
@@ -1689,7 +1742,7 @@ async function apiFsList(res, url) {
 async function serveMedia(req, res, url, id) {
   const item = resolveItem(id);
   if (!item) return sendStatus(res, 404, '视频不存在');
-  if (item.source === 'vault' && !auth.verify(req, url)) return sendStatus(res, 403, '保险箱内容需要管理权限');
+  if (item.source === 'vault' && !isAdmin(req, url)) return sendStatus(res, 403, '保险箱内容需要管理权限');
 
   const shareRaw = url.searchParams.get('share');
   if (shareRaw) {
@@ -1747,7 +1800,7 @@ async function serveMedia(req, res, url, id) {
 async function serveThumb(req, res, id) {
   const item = resolveItem(id);
   if (!item) return sendStatus(res, 404, '视频不存在');
-  if (item.source === 'vault' && !auth.verify(req)) return sendStatus(res, 403, '保险箱内容需要管理权限');
+  if (item.source === 'vault' && !isAdmin(req)) return sendStatus(res, 403, '保险箱内容需要管理权限');
 
   // 本地海报（poster.jpg / Movie-poster.jpg）优先：没有 ffmpeg 也能有像样的封面
   if (item.artwork) {
@@ -1796,7 +1849,7 @@ async function serveThumb(req, res, id) {
 async function servePreview(req, res, url, id) {
   const item = resolveItem(id);
   if (!item) return sendStatus(res, 404, '视频不存在');
-  if (item.source === 'vault' && !auth.verify(req, url)) return sendStatus(res, 403, '保险箱内容需要管理权限');
+  if (item.source === 'vault' && !isAdmin(req, url)) return sendStatus(res, 403, '保险箱内容需要管理权限');
   if (!thumbs.enabled) return sendStatus(res, 404, '预览不可用');
   const t = Number(url.searchParams.get('t') ?? '0');
   if (!Number.isFinite(t) || t < 0) return sendStatus(res, 400, '时间点无效');

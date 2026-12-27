@@ -22,11 +22,13 @@ const els = {
   selAll: /** @type {HTMLInputElement} */ ($('selAll')),
   importSel: /** @type {HTMLButtonElement} */ ($('importSel')),
   importAll: /** @type {HTMLButtonElement} */ ($('importAll')),
+  importStore: /** @type {HTMLInputElement} */ ($('importStore')),
   vaultList: $('vaultList'),
   vaultEmpty: $('vaultEmpty'),
   vaultMeta: $('vaultMeta'),
   vaultStat: $('vaultStat'),
   watchList: $('watchList'),
+  watchModeNote: $('watchModeNote'),
   watchRecursive: /** @type {HTMLInputElement} */ ($('watchRecursive')),
   watchCurrent: /** @type {HTMLButtonElement} */ ($('watchCurrent')),
   collectNow: /** @type {HTMLButtonElement} */ ($('collectNow')),
@@ -74,19 +76,30 @@ async function boot() {
   });
   uploader.bind($('vaultUpload'));
   enableDropZone(uploader);
-  try {
-    const data = await getJSON('/api/fs/drives');
-    state.drives = data.drives ?? [];
-  } catch {
-    state.drives = [];
+
+  const status = await authStatus();
+  if (status.admin) {
+    try {
+      const data = await getJSON('/api/fs/drives');
+      state.drives = data.drives ?? [];
+    } catch {
+      state.drives = [];
+    }
+    renderDrives();
+    await loadVault();
+  } else {
+    // 没权限就别主动拉目录：否则一进页面就吃 401，看着像坏了
+    els.fsList.innerHTML = `<div class="state" style="padding:40px 10px">
+      <p>浏览本地目录需要管理权限。</p>
+      <p class="muted">在顶栏设置访问密码，或用管理令牌解锁后再来。</p>
+    </div>`;
+    renderVaultLocked();
   }
-  renderDrives();
 
   const saved = String(store.get('vaultCwd', '') ?? '');
   const fromUrl = new URLSearchParams(location.search).get('dir') ?? '';
   const start = fromUrl || saved || state.drives.find((d) => d.path !== 'C:\\')?.path || state.drives[0]?.path || '';
-  await loadVault();
-  if (start) await nav(start);
+  if (status.admin && start) await nav(start);
 }
 
 function bind() {
@@ -104,6 +117,7 @@ function bind() {
   els.importAll.addEventListener('click', () => {
     void doImport(state.files.map((f) => f.path));
   });
+  els.importStore.addEventListener('change', () => void saveStoreMode());
   els.watchCurrent.addEventListener('click', () => {
     void addWatch(state.cwd);
   });
@@ -190,11 +204,22 @@ function segmentsOf(target) {
 
 function renderFs() {
   const total = state.files.length;
+  const toVault = els.importStore.checked;
   els.fsMeta.textContent = `${state.dirs.length} 个文件夹 · ${total} 个视频`;
   els.importAll.disabled = total === 0 || state.busy;
   els.importSel.disabled = state.selected.size === 0 || state.busy;
-  els.importSel.textContent = state.selected.size ? `导入选中 ${state.selected.size} 个` : '导入选中';
-  els.importAll.textContent = total ? `导入本目录全部 ${total} 个` : '导入本目录全部';
+  if (state.busy) {
+    els.importSel.textContent = '处理中…';
+    els.importAll.textContent = '处理中…';
+    return;
+  }
+  const sel = `${state.selected.size} 个`;
+  els.importSel.textContent = toVault
+    ? (state.selected.size ? `导入选中 ${sel}` : '导入选中')
+    : (state.selected.size ? `加入选中 ${sel}` : '加入选中');
+  els.importAll.textContent = toVault
+    ? (total ? `导入本目录全部 ${total} 个` : '导入本目录全部')
+    : (total ? `加入本目录全部 ${total} 个` : '加入本目录全部');
 
   if (!state.dirs.length && !total) {
     els.fsList.innerHTML = `<div class="state" style="padding:40px 10px">
@@ -246,21 +271,27 @@ async function loadVault() {
     const data = await getJSON('/api/vault');
     state.items = data.items ?? [];
     state.watch = data.watch ?? [];
+    if (!els.importStore.disabled) els.importStore.checked = Boolean(data.storeToVault);
     els.vaultStat.textContent = describe(data.count ?? 0, data.bytes ?? 0);
     renderVault();
     renderWatch();
+    renderFs();
   } catch (err) {
     const status = await authStatus(true);
     if (!status.admin) {
-      els.vaultStat.textContent = '需要解锁';
-      els.vaultMeta.textContent = '需要解锁';
-      els.vaultList.innerHTML = `<div class="state"><p>保险箱里的内容需要管理权限才能查看。</p><button class="btn btn--primary" id="vaultUnlock" type="button">输入 PIN / 令牌解锁</button></div>`;
-      document.getElementById('vaultUnlock')?.addEventListener('click', () => void unlock());
+      renderVaultLocked();
       return;
     }
     els.vaultMeta.textContent = '读取失败';
     toast(`读取保险箱失败：${err instanceof Error ? err.message : err}`);
   }
+}
+
+function renderVaultLocked() {
+  els.vaultStat.textContent = '需要解锁';
+  els.vaultMeta.textContent = '需要解锁';
+  els.vaultList.innerHTML = `<div class="state"><p>保险箱里的内容需要管理权限才能查看。</p><button class="btn btn--primary" id="vaultUnlock" type="button">输入访问密码 / 令牌解锁</button></div>`;
+  document.getElementById('vaultUnlock')?.addEventListener('click', () => void unlock());
 }
 
 function renderVault() {
@@ -309,19 +340,23 @@ function renderVault() {
  */
 async function doImport(paths) {
   if (!paths.length || state.busy) return;
+  const toVault = els.importStore.checked;
   state.busy = true;
   els.importSel.disabled = true;
   els.importAll.disabled = true;
-  els.importSel.textContent = '导入中…';
-  els.importAll.textContent = '导入中…';
+  renderFs();
 
   try {
-    const res = await postJSON('/api/vault/import', { paths });
-    const okCount = res.imported?.length ?? 0;
+    const res = await postJSON('/api/vault/import', { paths, store: toVault });
+    const okCount = toVault ? (res.imported?.length ?? 0) : (res.linked?.length ?? 0);
     const failed = res.failed ?? [];
-    if (okCount) toast(`已添加 ${okCount} 个视频，首页已经能看到了`);
+    if (okCount) {
+      toast(toVault
+        ? `已存入保险箱 ${okCount} 个视频，首页已经能看到了`
+        : `已加入媒体库 ${okCount} 个视频（原文件留在原位）`);
+    }
     if (failed.length) {
-      toast(`有 ${failed.length} 个没能导入：${failed[0].error}`);
+      toast(`有 ${failed.length} 个没能添加：${failed[0].error}`);
     }
     await Promise.all([loadVault(), nav(state.cwd)]);
   } catch (err) {
@@ -389,7 +424,35 @@ function closePlayer() {
 
 /* ────────────────────────────── 监视目录 ────────────────────────────── */
 
+async function saveStoreMode() {
+  const next = els.importStore.checked;
+  els.importStore.disabled = true;
+  try {
+    const res = await postJSON('/api/vault/mode', { store: next });
+    els.importStore.checked = Boolean(res.storeToVault);
+    renderWatchMode();
+    renderFs();
+  } catch (err) {
+    els.importStore.checked = !next;
+    renderFs();
+    toast(`保存收纳方式失败：${err instanceof Error ? err.message : err}`);
+  } finally {
+    els.importStore.disabled = false;
+  }
+}
+
+function watchModeText() {
+  return els.importStore.checked
+    ? '放进这些目录的新视频会被自动搬进保险箱'
+    : '放进这些目录的新视频只会加入媒体库，留在原位';
+}
+
+function renderWatchMode() {
+  els.watchModeNote.textContent = watchModeText();
+}
+
 function renderWatch() {
+  renderWatchMode();
   els.watchList.innerHTML = state.watch.length
     ? state.watch
         .map(
@@ -401,7 +464,7 @@ function renderWatch() {
           </div>`,
         )
         .join('')
-    : '<div class="muted" style="font-size:12px;padding:2px 2px 8px">还没有监视任何目录。把当前目录加进来，之后放进去的视频会自动搬进保险箱。</div>';
+    : `<div class="muted" style="font-size:12px;padding:2px 2px 8px">还没有监视任何目录。把当前目录加进来，之后放进去的视频会${els.importStore.checked ? '自动搬进保险箱' : '自动加入媒体库（留在原位）'}。</div>`;
 
   els.watchList.querySelectorAll('[data-unwatch]').forEach((btn) => {
     btn.addEventListener('click', () => void removeWatch(btn.getAttribute('data-unwatch') ?? ''));
@@ -440,9 +503,10 @@ async function collectNow() {
   try {
     const res = await postJSON('/api/vault/collect', {});
     const imported = (res.report ?? []).reduce((/** @type {number} */ sum, /** @type {{imported?: number}} */ r) => sum + (r.imported ?? 0), 0);
-    els.collectNote.textContent = imported ? `本次收纳 ${imported} 个` : '没有发现新视频';
+    const toVault = els.importStore.checked;
+    els.collectNote.textContent = imported ? `本次${toVault ? '收纳' : '加入'} ${imported} 个` : '没有发现新视频';
     if (imported) {
-      toast(`收纳完成，${imported} 个视频已加入媒体库`);
+      toast(toVault ? `收纳完成，${imported} 个视频已存入保险箱` : `加入完成，${imported} 个视频已加入媒体库（留在原位）`);
       await loadVault();
       await nav(state.cwd);
     }

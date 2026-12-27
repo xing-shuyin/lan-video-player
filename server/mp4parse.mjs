@@ -105,13 +105,16 @@ async function readTopLevelBox(fh, want, size) {
     const type = head.toString('latin1', 4, 8);
     let header = 8;
     if (boxSize === 1) {
-      await readExact(fh, head, 8, pos + 8);
-      boxSize = Number(head.readBigUInt64BE(8));
+      // readExact 从缓冲区的偏移 0 开始写：复用 head 会把 64 位长度落在 0..8，
+      // 再按 8..16 读回来只有 0，>4GiB 的 mdat 就会被当成空 box，永远找不到 moov。
+      const wide = Buffer.alloc(8);
+      await readExact(fh, wide, 8, pos + 8);
+      boxSize = Number(wide.readBigUInt64BE(0));
       header = 16;
     } else if (boxSize === 0) {
       boxSize = size - pos;
     }
-    if (boxSize < header) return null;
+    if (!Number.isSafeInteger(boxSize) || boxSize < header || pos + boxSize > size) return null;
     if (type === want) {
       if (boxSize > MAX_MOOV) throw new Error('moov 异常大，拒绝解析');
       const buf = Buffer.alloc(boxSize);

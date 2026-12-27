@@ -13,20 +13,31 @@ let prompting = false;
  * 顶栏那个按钮：先在 HTML 里占好位置，这里只换图标和文字。
  * 以前是拿到状态后 append 一个，可它比页面晚一步冒出来，右边一排按钮会跟着跳一下。
  * @param {boolean} admin
+ * @param {boolean} pin 是否已设置访问密码（没设时按钮就是「设密码」入口）
  */
-function paintAuthButton(admin) {
+function paintAuthButton(admin, pin) {
   const btn = document.getElementById('authBtn');
   if (!(btn instanceof HTMLButtonElement)) return;
-  const next = admin ? 'admin' : 'guest';
+  // 没设密码时站点完全开放，按钮只负责「设密码」，不画成已解锁的管理菜单
+  const next = !pin ? 'setup' : admin ? 'admin' : 'guest';
   if (btn.dataset.state === next) return; // 状态没变就别重画，避免无谓的 DOM 替换
   btn.dataset.state = next;
-  btn.title = admin ? '已解锁：管理 PIN / 锁定此设备' : '需要解锁管理权限';
-  btn.setAttribute('aria-label', admin ? '管理权限：已解锁' : '解锁管理权限');
-  btn.innerHTML = `${icon(admin ? 'unlock' : 'lock')}<span class="hide-xs">${admin ? '管理' : '解锁'}</span>`;
+  if (!pin) {
+    btn.title = '设置访问密码（当前无密码）';
+    btn.setAttribute('aria-label', '设置访问密码');
+  } else if (admin) {
+    btn.title = '已解锁：访问密码 / 锁定此设备';
+    btn.setAttribute('aria-label', '管理权限：已解锁');
+  } else {
+    btn.title = '需要输入访问密码';
+    btn.setAttribute('aria-label', '输入访问密码');
+  }
+  const label = !pin ? '设密码' : admin ? '管理' : '解锁';
+  btn.innerHTML = `${icon(admin ? 'unlock' : 'lock')}<span class="hide-xs">${label}</span>`;
 }
 
 /**
- * 这个值能不能直接当 Bearer 用？PIN 不行，只有真令牌值得记下来
+ * 这个值能不能直接当 Bearer 用？访问密码不行，只有真令牌值得记下来
  * @param {string} value
  */
 async function worksAsToken(value) {
@@ -59,7 +70,7 @@ export async function unlock() {
   try {
     const status = await authStatus(true);
     if (status.admin) return true;
-    const hint = status.pin ? '输入管理 PIN' : '输入管理令牌（启动终端里那串，会记在这台设备上）';
+    const hint = status.pin ? '输入访问密码（或管理令牌）' : '输入管理令牌（启动终端里那串，会记在这台设备上）';
     const value = window.prompt(hint);
     if (value == null || !value.trim()) return false;
     const typed = value.trim();
@@ -114,18 +125,18 @@ async function setToken() {
   }
 }
 
-/** 设置 / 关闭管理 PIN（只在菜单里显式点开，不会顺手把人锁在外面） */
+/** 设置 / 关闭访问密码（设了就是全站锁；只在菜单里显式点开，不会顺手把人锁在外面） */
 async function setPin() {
-  const next = window.prompt('设置管理 PIN（4–32 位；留空表示关闭 PIN）', '');
+  const next = window.prompt('设置访问密码（4–32 位，全站生效；留空表示关闭）', '');
   if (next == null) return;
   const pin = next.trim();
   if (pin && (pin.length < 4 || pin.length > 32)) {
-    window.alert('PIN 长度需要 4–32 位');
+    window.alert('访问密码长度需要 4–32 位');
     return;
   }
   try {
     await postJSON('/api/auth/pin', { pin });
-    window.alert(pin ? '已设置 PIN，其他设备可用 PIN 解锁' : '已关闭 PIN');
+    window.alert(pin ? '已设置访问密码：之后打开页面需要先输入（这台设备已登录）' : '已关闭访问密码，页面恢复公开');
     location.reload();
   } catch (err) {
     window.alert(err instanceof Error ? err.message : String(err));
@@ -150,7 +161,7 @@ function attachAuthMenu(btn) {
   menu.hidden = true;
   menu.innerHTML = `
     <button class="menu-item" type="button" role="menuitem" data-act="token">${icon('key')}<span>修改管理令牌</span></button>
-    <button class="menu-item" type="button" role="menuitem" data-act="pin">${icon('lock')}<span>修改管理 PIN</span></button>
+    <button class="menu-item" type="button" role="menuitem" data-act="pin">${icon('lock')}<span>设置 / 修改访问密码</span></button>
     <div class="menu-sep"></div>
     <button class="menu-item menu-item--danger" type="button" role="menuitem" data-act="lock">${icon('unlock')}<span>锁定这台设备</span></button>`;
   wrap.append(menu);
@@ -159,9 +170,14 @@ function attachAuthMenu(btn) {
     menu.hidden = true;
     btn.setAttribute('aria-expanded', 'false');
   };
-  btn.addEventListener('click', (e) => {
+  btn.addEventListener('click', async (e) => {
     e.stopPropagation();
-    if (btn.dataset.state !== 'admin') {
+    const status = await authStatus(true);
+    if (!status.pin) {
+      void setPin();
+      return;
+    }
+    if (!status.admin) {
       void unlock();
       return;
     }
@@ -196,14 +212,14 @@ export async function mountAuthButton() {
     document.body.classList.remove('is-guest');
   }
   if (button) {
-    paintAuthButton(unlockedBefore);
+    paintAuthButton(unlockedBefore, true);
     attachAuthMenu(button);
   }
 
   const status = await authStatus(true);
   document.body.dataset.admin = status.admin ? '1' : '0';
   document.body.classList.toggle('is-guest', !status.admin);
-  paintAuthButton(status.admin);
+  paintAuthButton(status.admin, status.pin);
   store.set(SEEN_KEY, status.admin);
   // 令牌被换掉（.data/auth.json 改过）就别留着反复试错
   if (!status.admin && savedAdminToken()) saveAdminToken('');

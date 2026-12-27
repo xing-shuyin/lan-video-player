@@ -39,7 +39,9 @@
     <span>
       这里就是往服务里<strong>添加视频</strong>的地方：导入的视频会立刻出现在首页、可以直接播放，
       同时<strong>从原位置移走并隐藏</strong>（资源管理器默认看不见）。
-      保险箱没有登录密码 —— 同一局域网里能打开这个网址的人都能看到内容，家用 Wi-Fi 足够，公共网络请自行留意。
+      保险箱没有登录密码 —— 同一局域网里能打开这个网址的人都能看到并导入/删除内容，家用 Wi-Fi 足够；公共网络建议在顶栏设置访问密码。
+      不勾选「存入保险箱」时只加入媒体库，原文件留在原位（从库里删除也只移出列表，不删文件）。
+      这个选择会保存，下面的「自动收纳」也按它来。
     </span>
   </div>
 
@@ -62,8 +64,11 @@
 
       <div class="pane-foot">
         <label class="check"><input type="checkbox" id="selAll"> 全选</label>
-        <button class="btn btn--primary" id="importSel" type="button" disabled>导入选中</button>
-        <button class="btn" id="importAll" type="button" disabled>导入本目录全部</button>
+        <label class="check" id="importStoreWrap" title="手动导入和自动收纳都按这个选择：勾选=移动进保险箱并隐藏；不勾选=只加入媒体库，文件留在原位">
+          <input type="checkbox" id="importStore"> 存入保险箱
+        </label>
+        <button class="btn btn--primary" id="importSel" type="button" disabled>加入选中</button>
+        <button class="btn" id="importAll" type="button" disabled>加入本目录全部</button>
       </div>
     </section>
 
@@ -92,7 +97,7 @@
   <section class="watch-box">
     <div class="pane-head">
       <h2>监视目录（自动收纳）</h2>
-      <span class="muted">放进这些目录的新视频会被自动搬进保险箱</span>
+      <span class="muted" id="watchModeNote">放进这些目录的新视频会被自动搬进保险箱</span>
     </div>
     <div class="watch-list" id="watchList"></div>
     <div class="pane-foot" style="border-top:0;padding-top:4px;margin-top:0">

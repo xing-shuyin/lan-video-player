@@ -2634,6 +2634,48 @@ body.player {
   width: min(520px, calc(100vw - 32px));
 }
 
+/* 移动到…：目录浏览复用 .fs-* 样式，这里只补弹层尺寸与进度条 */
+.sheet--move .sheet-form {
+  display: flex;
+  flex-direction: column;
+  width: min(460px, calc(100vw - 32px));
+}
+
+.sheet--move .fs-list {
+  max-height: 40vh;
+  min-height: 120px;
+}
+
+.sheet--move .addr {
+  flex: 1;
+  min-width: 0;
+}
+
+.move-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.move-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.move-bar > i {
+  display: block;
+  height: 100%;
+  width: 6%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.35s var(--ease);
+}
+
 .help-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2680,10 +2722,18 @@ body.player {
   filter: brightness(1.08);
 }
 
+.clip-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.clip-done,
 .clip-del {
-  width: 100%;
-  padding: 6px 0 2px;
+  flex: 1;
+  padding: 7px 0 3px;
   border: none;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-mute);
   font: inherit;
@@ -2692,8 +2742,24 @@ body.player {
   text-align: center;
 }
 
-.clip-del:hover {
+.clip-done {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font-weight: 650;
+}
+
+.clip-done:hover {
+  background: var(--accent-soft);
+  color: var(--accent-2);
+}
+
+.clip-del:hover:not(:disabled) {
   color: var(--danger);
+}
+
+.clip-del:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 /* 10. 网站收藏 ------------------------------------------------------------ */
