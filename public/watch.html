@@ -88,6 +88,7 @@
       </div>
 
       <button class="ctrl-btn" id="clipBtn" type="button" title="剪辑（[ 入点 / ] 出点）" data-icon="scissors" aria-label="剪辑"></button>
+      <button class="ctrl-btn" id="tagBtn" type="button" title="时间点标签（T 打标签）" data-icon="tag" aria-label="时间点标签"></button>
       <button class="ctrl-btn" id="pipBtn" type="button" title="画中画" data-icon="pip" aria-label="画中画"></button>
       <button class="ctrl-btn" id="fsBtn" type="button" title="全屏（F）" data-icon="fullscreen" aria-label="全屏"></button>
       <button class="ctrl-btn" id="lockBtn" type="button" title="锁定屏幕（防误触）" data-icon="lock" aria-label="锁定屏幕"></button>
@@ -146,6 +147,33 @@
       <button class="clip-done" id="clipDone" type="button" title="结束这条剪辑，下次点剪刀开始新的">完成</button>
       <button class="clip-del" id="clipDelete" type="button">删除这条剪辑</button>
     </div>
+  </aside>
+
+  <aside class="clip-panel tag-panel" id="tagPanel" hidden aria-label="时间点标签面板">
+    <header class="clip-head">
+      <h3 class="tag-title">时间点标签</h3>
+      <button class="clip-x" id="tagClose" type="button" data-icon="close" aria-label="关闭标签面板"></button>
+    </header>
+
+    <div class="tag-now">
+      <span class="tag-now-label">当前时间</span>
+      <b class="tnum" id="tagAt">0:00</b>
+    </div>
+
+    <form class="tag-form" id="tagForm">
+      <input class="tag-input" id="tagName" type="text" maxlength="24" placeholder="标签名（如：精彩、重点）" aria-label="标签名" autocomplete="off" spellcheck="false" list="tagNames">
+      <datalist id="tagNames"></datalist>
+      <input class="tag-input" id="tagNote" type="text" maxlength="200" placeholder="备注（可选）" aria-label="备注" autocomplete="off" spellcheck="false">
+      <button class="btn btn--primary tag-add" id="tagAdd" type="submit">在此处打标签</button>
+    </form>
+
+    <div class="tag-chips" id="tagChips" aria-label="已有标签"></div>
+
+    <ol class="clip-list tag-list" id="tagList"></ol>
+
+    <footer class="clip-foot">
+      <span class="clip-total" id="tagTotal">还没有标记</span>
+    </footer>
   </aside>
 
   <dialog class="sheet" id="sheet">

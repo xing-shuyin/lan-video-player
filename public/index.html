@@ -90,9 +90,26 @@
       </div>
     </div>
 
+    <div class="tagbar" id="tagBar" hidden>
+      <span class="tagbar-label" id="tagBarLabel"></span>
+      <div class="chips" id="tagChips"></div>
+      <button class="mini-btn" id="tagManage" type="button">管理标签</button>
+    </div>
+
     <div class="grid" id="grid" aria-live="polite"></div>
     <div class="state" id="empty" hidden></div>
   </main>
+
+  <dialog class="sheet" id="tagsDialog">
+    <div class="sheet-form">
+      <h3>管理标签</h3>
+      <p class="sheet-note">标签是全库共用的；删除标签会同时删掉它所有的时间点标记。</p>
+      <ul class="profile-list" id="tagsList"></ul>
+      <div class="sheet-actions">
+        <button class="btn" id="tagsClose" type="button">关闭</button>
+      </div>
+    </div>
+  </dialog>
 
   <dialog class="sheet" id="profilesDialog">
     <div class="sheet-form">

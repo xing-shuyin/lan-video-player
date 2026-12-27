@@ -4380,6 +4380,7 @@ body.is-share #renameBtn,
 body.is-share #deleteBtn,
 body.is-share #shareBtn,
 body.is-share #clipBtn,
+body.is-share #tagBtn,
 body.is-share #watchedBtn {
   display: none !important;
 }
@@ -4395,4 +4396,288 @@ body.is-share #watchedBtn {
 
 body.is-guest .admin-only {
   display: none !important;
+}
+
+/* ── 时间点标签（播放页面板 + 媒体库筛选条） ─────────────── */
+.tag-panel {
+  gap: 10px;
+}
+
+.tag-title {
+  flex: 1;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 620;
+  letter-spacing: 0.01em;
+}
+
+.tag-now {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.tag-now-label {
+  color: var(--text-mute);
+  font-size: 12px;
+}
+
+.tag-now b {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 640;
+}
+
+.tag-form {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 7px;
+}
+
+.tag-input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.tag-input::placeholder {
+  color: var(--text-mute);
+}
+
+.tag-input:focus-visible {
+  outline: none;
+  border-color: rgba(124, 92, 255, 0.75);
+  box-shadow: 0 0 0 3px rgba(124, 92, 255, 0.2);
+}
+
+.tag-add {
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 88px;
+  overflow: auto;
+}
+
+.tag-hint {
+  color: var(--text-mute);
+  font-size: 12px;
+}
+
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.14s var(--ease), border-color 0.14s var(--ease);
+}
+
+.tag-chip:hover {
+  background: var(--panel-strong);
+  border-color: rgba(124, 92, 255, 0.55);
+}
+
+.tag-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 50%;
+}
+
+.tag-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tag-empty {
+  padding: 12px 6px;
+  color: var(--text-mute);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.tag-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+}
+
+.tag-item:hover {
+  background: var(--panel);
+  border-color: var(--line);
+}
+
+.tag-time {
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--accent-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tag-time:hover {
+  background: var(--panel-strong);
+}
+
+.tag-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tag-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag-note-text {
+  color: var(--text-dim);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-mute);
+  cursor: pointer;
+}
+
+.tag-act:hover {
+  background: var(--panel-strong);
+  color: var(--text);
+}
+
+.tag-act--del:hover {
+  color: var(--danger);
+}
+
+/* 媒体库筛选条 */
+.tagbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.tagbar[hidden] {
+  display: none;
+}
+
+.tagbar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  color: var(--text-mute);
+  font-size: 12px;
+  font-weight: 560;
+  white-space: nowrap;
+}
+
+.tagbar-label .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.tagbar .chips {
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.chip--tag {
+  gap: 6px;
+}
+
+.chip--tag .tag-dot {
+  width: 7px;
+  height: 7px;
+  flex-basis: 7px;
+}
+
+.chip-count {
+  color: var(--text-mute);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chip[aria-pressed="true"] .chip-count {
+  color: inherit;
+  opacity: 0.8;
+}
+
+.badge-tag--mark {
+  left: auto;
+  right: 8px;
+  top: 8px;
+  gap: 5px;
+  background: rgba(10, 12, 18, 0.82);
+  color: #eef;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(6px);
+}
+
+.badge-tag--mark .tag-dot {
+  width: 7px;
+  height: 7px;
+  flex-basis: 7px;
+}
+
+.tagbar .mini-btn {
+  flex: 0 0 auto;
 }

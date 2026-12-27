@@ -30,6 +30,7 @@ import { Vault } from './vault.mjs';
 import { Links } from './links.mjs';
 import { listDrives, readDir } from './fsbrowse.mjs';
 import { Bookmarks, BookmarkError } from './bookmarks.mjs';
+import { Tags, TagsError } from './tags.mjs';
 import { LocalSubs } from './localsubs.mjs';
 import { Auth } from './auth.mjs';
 import { qrSvg } from './qr.mjs';
@@ -150,6 +151,9 @@ if (haveFfmpeg) {
 const encoder = new ClipEncoder({ cacheDir: config.cacheDir, transcoder });
 const clips = new Clips({ dataDir: config.dataDir, library, encoder });
 
+// 时间点标签：全局标签字典 + 每条视频上的时间点标记
+const tags = new Tags({ dataDir: config.dataDir });
+
 // 搬家 / 改名 / 换片都走这里：文件真的动了，所有按 id 存的数据一起迁
 relocator = new Relocator({
   roots: config.roots,
@@ -159,6 +163,7 @@ relocator = new Relocator({
   progress,
   thumbs,
   clips,
+  tags,
   localsubs,
   renditions,
 });
@@ -182,6 +187,8 @@ console.log(`[bookmarks] 收藏 ${bookmarks.list().length} 条`);
 await progress.load();
 await profiles.load();
 await clips.load();
+await tags.load();
+console.log(`[tags] 标签 ${tags.listTags().length} 个`);
 void library.startScan().then(() => {
   library.watchRoots();
   // 首次跑起来却一个视频都没有：直接把该放到哪儿告诉用户
@@ -304,6 +311,31 @@ async function handle(req, res) {
       return item ? json(res, 200, { ok: true, item }) : json(res, 404, { ok: false, error: '收藏不存在' });
     }
   }
+  if (pathname === '/api/tags') {
+    if (method === 'GET') return json(res, 200, { ok: true, ...tags.snapshot() });
+    if (method === 'POST') return apiTagCreate(req, res);
+  }
+  if (pathname.startsWith('/api/tags/')) {
+    const rest = pathname.slice('/api/tags/'.length);
+    const slash = rest.indexOf('/');
+    const id = safeDecode(slash > 0 ? rest.slice(0, slash) : rest);
+    if (slash > 0) return sendStatus(res, 404, '未找到');
+    if (method === 'PATCH') return apiTagUpdate(req, res, id);
+    if (method === 'DELETE') return apiTagDelete(res, id);
+    return sendStatus(res, 405, '方法不允许');
+  }
+  if (pathname === '/api/marks') {
+    if (method === 'POST') return apiMarkAdd(req, res);
+  }
+  if (pathname.startsWith('/api/marks/')) {
+    const rest = pathname.slice('/api/marks/'.length);
+    const slash = rest.indexOf('/');
+    const id = safeDecode(slash > 0 ? rest.slice(0, slash) : rest);
+    if (slash > 0) return sendStatus(res, 404, '未找到');
+    if (method === 'PATCH') return apiMarkUpdate(req, res, id);
+    if (method === 'DELETE') return apiMarkDelete(res, id);
+    return sendStatus(res, 405, '方法不允许');
+  }
   if (pathname === '/api/favicon') return apiFavicon(req, res, url);
 
   if (pathname === '/api/item/move' && method === 'GET') return apiMoveStatus(res);
@@ -315,6 +347,7 @@ async function handle(req, res) {
       const action = rest.slice(slash + 1);
       if (action === 'rename' && method === 'POST') return apiItemRename(req, res, id);
       if (action === 'move' && method === 'POST') return apiItemMove(req, res, id);
+      if (action === 'marks' && method === 'GET') return apiItemMarks(res, id);
       return sendStatus(res, 404, '未找到');
     }
     if (method === 'DELETE') return apiItemDelete(res, rest);
@@ -594,6 +627,84 @@ function apiBookmarkTouch(res, id) {
 }
 
 /**
+ * @param {http.ServerResponse} res
+ * @param {number} status
+ * @param {() => Promise<object>} run
+ */
+async function tagAction(res, status, run) {
+  try {
+    return json(res, status, { ok: true, ...(await run()) });
+  } catch (err) {
+    if (err instanceof TagsError) return json(res, 400, { ok: false, error: err.message });
+    if (err instanceof SyntaxError) return json(res, 400, { ok: false, error: '请求内容不是合法 JSON' });
+    console.error('[tags] 操作失败', err);
+    return json(res, 500, { ok: false, error: '标签操作失败' });
+  }
+}
+
+/** @param {http.IncomingMessage} req @param {http.ServerResponse} res */
+function apiTagCreate(req, res) {
+  return tagAction(res, 201, async () => {
+    const body = await readJson(req, 8 * 1024);
+    const result = tags.addTag(body);
+    return { ...result, ...tags.snapshot() };
+  });
+}
+
+/** @param {http.IncomingMessage} req @param {http.ServerResponse} res @param {string} id */
+function apiTagUpdate(req, res, id) {
+  return tagAction(res, 200, async () => {
+    const body = await readJson(req, 8 * 1024);
+    const result = tags.updateTag(id, body);
+    return { ...result, ...tags.snapshot() };
+  });
+}
+
+/** @param {http.ServerResponse} res @param {string} id */
+function apiTagDelete(res, id) {
+  return tagAction(res, 200, async () => {
+    const result = tags.removeTag(id);
+    return { ...result, ...tags.snapshot() };
+  });
+}
+
+/** @param {http.IncomingMessage} req @param {http.ServerResponse} res */
+function apiMarkAdd(req, res) {
+  return tagAction(res, 201, async () => {
+    const body = await readJson(req, 8 * 1024);
+    const itemId = typeof body?.itemId === 'string' ? body.itemId.trim() : '';
+    const item = itemId ? resolveItem(itemId) : null;
+    if (!item) throw new TagsError('视频不存在');
+    const result = tags.addMark({ ...body, itemId, duration: item.duration });
+    return { ...result, ...tags.snapshot() };
+  });
+}
+
+/** @param {http.IncomingMessage} req @param {http.ServerResponse} res @param {string} id */
+function apiMarkUpdate(req, res, id) {
+  return tagAction(res, 200, async () => {
+    const body = await readJson(req, 8 * 1024);
+    const result = tags.updateMark(id, body);
+    return { ...result, ...tags.snapshot() };
+  });
+}
+
+/** @param {http.ServerResponse} res @param {string} id */
+function apiMarkDelete(res, id) {
+  return tagAction(res, 200, async () => {
+    const result = tags.removeMark(id);
+    return { ...result, ...tags.snapshot() };
+  });
+}
+
+/** @param {http.ServerResponse} res @param {string} id */
+function apiItemMarks(res, id) {
+  const item = resolveItem(id);
+  if (!item) return json(res, 404, { ok: false, error: '视频不存在' });
+  return json(res, 200, { ok: true, marks: tags.marksFor(id), tags: tags.listTags() });
+}
+
+/**
  * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
  */
@@ -864,6 +975,7 @@ async function apiItemDelete(res, id) {
     if (item.source === 'clip') {
       const ok = await clips.remove(id);
       progress.removeItem(id);
+      tags.dropItem(id);
       return json(res, 200, { ok, clips: 0, trashed: false });
     }
 
@@ -883,6 +995,7 @@ async function apiItemDelete(res, id) {
     await thumbs.forgetSidecar(item.absPath).catch(() => {});
     await localsubs.forget(id);
     const touched = await clips.dropItem(id);
+    tags.dropItem(id);
     await library.startScan();
     return json(res, 200, { ok: true, clips: touched, trashed: item.source !== 'link', unlinked: item.source === 'link' });
   } catch (err) {
@@ -1184,6 +1297,7 @@ const EXPORT_FILES = /** @type {const} */ ({
   progress: 'progress.json',
   profiles: 'profiles.json',
   subtitles: 'subtitles.json',
+  tags: 'tags.json',
 });
 
 /**
@@ -1192,7 +1306,7 @@ const EXPORT_FILES = /** @type {const} */ ({
  */
 async function apiExport(req, res) {
   // 进度与剪辑是去抖写入的：导出前先把内存里的改动落盘，否则会导出一份旧数据
-  await Promise.all([progress.flush(), clips.flush()]);
+  await Promise.all([progress.flush(), clips.flush(), tags.flush()]);
   /** @type {Record<string, unknown>} */
   const bundle = { _v: 1, app: 'web-player', exportedAt: new Date().toISOString() };
   for (const [key, file] of Object.entries(EXPORT_FILES)) {
@@ -1243,7 +1357,7 @@ async function apiImport(req, res) {
     return json(res, 500, { ok: false, error: `写入失败：${errorText(err)}` });
   }
 
-  await Promise.all([progress.reload(), profiles.reload(), localsubs.load(), bookmarks.load(), clips.load()]);
+  await Promise.all([progress.reload(), profiles.reload(), localsubs.load(), bookmarks.load(), clips.load(), tags.load()]);
   await library.startScan();
   return json(res, 200, { ok: true, imported: written });
 }
@@ -2233,6 +2347,7 @@ for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM'])) {
     vault.shutdown();
     library.shutdown();
     void clips.flush();
+    void tags.flush();
     progress.flush().finally(() => process.exit(0));
     setTimeout(() => process.exit(0), 1500).unref();
   });

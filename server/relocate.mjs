@@ -55,6 +55,8 @@ export class Relocator {
   #thumbs;
   /** @type {import('./clips.mjs').Clips} */
   #clips;
+  /** @type {import('./tags.mjs').Tags} */
+  #tags;
   /** @type {import('./localsubs.mjs').LocalSubs} */
   #localsubs;
   /** @type {import('./rendition.mjs').Renditions} */
@@ -69,6 +71,7 @@ export class Relocator {
    * @param {import('./progress.mjs').ProgressStore} deps.progress
    * @param {import('./thumbs.mjs').Thumbnails} deps.thumbs
    * @param {import('./clips.mjs').Clips} deps.clips
+   * @param {import('./tags.mjs').Tags} deps.tags
    * @param {import('./localsubs.mjs').LocalSubs} deps.localsubs
    * @param {import('./rendition.mjs').Renditions} deps.renditions
    */
@@ -80,6 +83,7 @@ export class Relocator {
     this.#progress = deps.progress;
     this.#thumbs = deps.thumbs;
     this.#clips = deps.clips;
+    this.#tags = deps.tags;
     this.#localsubs = deps.localsubs;
     this.#renditions = deps.renditions;
   }
@@ -148,6 +152,7 @@ export class Relocator {
       this.#progress.renameItem(oldId, newId);
       await this.#thumbs.rename(oldId, newId);
       await this.#clips.remapItem(oldId, newId);
+      this.#tags.remapItem(oldId, newId);
       await this.#localsubs.rename(oldId, newId);
       await this.#renditions.rekey(oldId, newId);
     }

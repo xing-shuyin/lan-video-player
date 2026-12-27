@@ -24,6 +24,13 @@ const els = {
   grid: el('grid'),
   empty: el('empty'),
   chips: el('chips'),
+  tagBar: el('tagBar'),
+  tagBarLabel: el('tagBarLabel'),
+  tagChips: el('tagChips'),
+  tagManage: el('tagManage'),
+  tagsDialog: /** @type {HTMLDialogElement} */ (el('tagsDialog')),
+  tagsList: el('tagsList'),
+  tagsClose: el('tagsClose'),
   stat: el('stat-pill'),
   scanPill: el('scan-pill'),
   libCount: el('lib-count'),
@@ -74,6 +81,14 @@ const state = {
   /** @type {Array<{id: string, name: string, color: string}>} */
   profiles: [],
   locked: false,
+  /** @type {Array<{id: string, name: string, color: string, createdAt: string}>} */
+  tags: [],
+  /** @type {Array<{id: string, itemId: string, tagId: string, time: number, note: string, createdAt: string}>} */
+  marks: [],
+  /** @type {Record<string, number>} */
+  tagCounts: {},
+  /** @type {string} 当前按哪个标签筛选（空 = 不筛） */
+  tagFilter: '',
 };
 
 void main();
@@ -115,6 +130,20 @@ async function main() {
     setProfileId(els.profile.value);
     // 进度是服务端按档案返回的，重新载入最稳妥
     location.reload();
+  });
+
+  els.tagManage.addEventListener('click', openTagsDialog);
+  els.tagsClose.addEventListener('click', () => els.tagsDialog.close());
+  els.tagsList.addEventListener('click', (ev) => void onTagsListClick(ev));
+  els.tagChips.addEventListener('click', (ev) => {
+    const target = ev.target;
+    if (!(target instanceof Element)) return;
+    const btn = target.closest('button[data-tag]');
+    if (!(btn instanceof HTMLElement)) return;
+    const id = btn.dataset.tag ?? '';
+    state.tagFilter = state.tagFilter === id ? '' : id;
+    renderTagBar();
+    renderGrid();
   });
   els.profileManage.addEventListener('click', openProfiles);
   els.profileClose.addEventListener('click', () => els.profilesDialog.close());
@@ -168,6 +197,7 @@ async function main() {
   renderSkeletons();
   await loadProfiles();
   await load();
+  void loadTags();
 
   const uploader = createUploader({
     panel: els.uploadPanel,
@@ -275,6 +305,125 @@ async function onProfileListClick(ev) {
       await loadProfiles();
       renderProfileList();
       void load();
+    } catch (err) {
+      toast(esc(err instanceof Error ? err.message : String(err)), false);
+    }
+  }
+}
+
+/* ── 时间点标签 ───────────────────────────────────────────── */
+
+async function loadTags() {
+  try {
+    applyTagSnapshot(await getJSON('/api/tags'));
+  } catch {
+    /* 标签加载失败不影响看片 */
+  }
+}
+
+/** @param {any} data */
+function applyTagSnapshot(data) {
+  state.tags = Array.isArray(data?.tags) ? data.tags : [];
+  state.marks = Array.isArray(data?.marks) ? data.marks : [];
+  state.tagCounts = data?.counts && typeof data.counts === 'object' ? data.counts : {};
+  if (state.tagFilter && !state.tags.some((t) => t.id === state.tagFilter)) state.tagFilter = '';
+  renderTagBar();
+  renderGrid();
+  if (els.tagsDialog.open) renderTagsList();
+}
+
+/** @param {string} itemId */
+function marksOf(itemId) {
+  return state.marks.filter((m) => m.itemId === itemId);
+}
+
+/** 条目上出现过的标签（去重） @param {string} itemId */
+function markTagsOf(itemId) {
+  const seen = new Set(marksOf(itemId).map((m) => m.tagId));
+  return state.tags.filter((t) => seen.has(t.id));
+}
+
+/** 条目上出现过的标签名（搜索用） @param {string} itemId */
+function itemTagNames(itemId) {
+  return markTagsOf(itemId)
+    .map((t) => t.name)
+    .join(' ');
+}
+
+function renderTagBar() {
+  if (!state.tags.length) {
+    els.tagBar.hidden = true;
+    els.tagChips.innerHTML = '';
+    return;
+  }
+  els.tagBar.hidden = false;
+  els.tagBarLabel.innerHTML = `${icon('tag')}标签`;
+  els.tagChips.innerHTML = state.tags
+    .map((tag) => {
+      const count = state.tagCounts[tag.id] ?? 0;
+      const on = tag.id === state.tagFilter;
+      return `<button class="chip chip--tag" type="button" data-tag="${esc(tag.id)}" aria-pressed="${on}" title="按「${esc(tag.name)}」筛选">
+        <i class="tag-dot" style="background:${esc(tag.color)}"></i>${esc(tag.name)}<span class="chip-count">${count}</span>
+      </button>`;
+    })
+    .join('');
+}
+
+function openTagsDialog() {
+  renderTagsList();
+  els.tagsDialog.showModal();
+}
+
+function renderTagsList() {
+  if (!state.tags.length) {
+    els.tagsList.innerHTML = '<li class="tag-empty">还没有标签，在播放页按 T 就能新建</li>';
+    return;
+  }
+  els.tagsList.innerHTML = state.tags
+    .map(
+      (tag) => `<li class="profile-row" data-id="${esc(tag.id)}">
+        <span class="profile-dot" style="background:${esc(tag.color)}"></span>
+        <span class="profile-name">${esc(tag.name)}<span class="sep">·</span>${state.tagCounts[tag.id] ?? 0} 个标记</span>
+        <button class="mini-btn" type="button" data-act="rename">改名</button>
+        <button class="mini-btn" type="button" data-act="delete">删除</button>
+      </li>`,
+    )
+    .join('');
+}
+
+/** @param {MouseEvent} ev */
+async function onTagsListClick(ev) {
+  const target = /** @type {HTMLElement} */ (ev.target);
+  const btn = target.closest('button[data-act]');
+  if (!(btn instanceof HTMLElement)) return;
+  const row = btn.closest('[data-id]');
+  const id = row instanceof HTMLElement ? row.dataset.id ?? '' : '';
+  const tag = state.tags.find((t) => t.id === id);
+  if (!tag) return;
+
+  if (btn.dataset.act === 'rename') {
+    const name = window.prompt('标签名称', tag.name);
+    if (!name || name.trim() === tag.name) return;
+    try {
+      applyTagSnapshot(
+        await requestJSON(`/api/tags/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: name.trim() }),
+        }),
+      );
+    } catch (err) {
+      toast(esc(err instanceof Error ? err.message : String(err)), false);
+    }
+    return;
+  }
+
+  if (btn.dataset.act === 'delete') {
+    const count = state.tagCounts[tag.id] ?? 0;
+    if (!window.confirm(`删除标签「${tag.name}」？${count ? `它的 ${count} 个时间点标记也会一起删掉。` : ''}`)) return;
+    try {
+      applyTagSnapshot(await requestJSON(`/api/tags/${encodeURIComponent(id)}`, { method: 'DELETE' }));
+      toast(`已删除标签：${esc(tag.name)}`);
     } catch (err) {
       toast(esc(err instanceof Error ? err.message : String(err)), false);
     }
@@ -457,9 +606,10 @@ function visibleItems() {
   let list = state.items;
   if (state.root !== 'all') list = list.filter((i) => i.root === state.root);
   if (state.filter !== 'all') list = list.filter((i) => watchState(i) === state.filter);
+  if (state.tagFilter) list = list.filter((i) => marksOf(i.id).some((m) => m.tagId === state.tagFilter));
   if (tokens.length) {
     list = list.filter((item) => {
-      const hay = `${item.title} ${item.rel ?? ''} ${item.name ?? ''}`.toLowerCase();
+      const hay = `${item.title} ${item.rel ?? ''} ${item.name ?? ''} ${itemTagNames(item.id)}`.toLowerCase();
       return tokens.every((t) => hay.includes(t));
     });
   }
@@ -565,6 +715,14 @@ function cardHTML(item, variant) {
   /** @type {string[]} */
   const tags = [];
   if (item.source === 'clip') tags.push(`<span class="badge-tag badge-tag--clip">${icon('scissors')}剪辑</span>`);
+  const markTags = markTagsOf(item.id);
+  if (markTags.length) {
+    const first = markTags[0];
+    const more = markTags.length > 1 ? ` +${markTags.length - 1}` : '';
+    tags.push(
+      `<span class="badge-tag badge-tag--mark" title="${esc(markTags.map((t) => t.name).join('、'))}"><i class="tag-dot" style="background:${esc(first.color)}"></i>${esc(first.name)}${more}</span>`,
+    );
+  }
   if (finished) tags.push(`<span class="badge-tag badge-tag--done">${icon('check')}看完</span>`);
   else if (item.playback === 'no') {
     tags.push(
@@ -622,7 +780,7 @@ function renderSkeletons(count = 12) {
 }
 
 function emptyHTML() {
-  if (state.query || state.root !== 'all') {
+  if (state.query || state.root !== 'all' || state.tagFilter) {
     return `${icon('search')}
       <h3>没有匹配的视频</h3>
       <p>试着换个关键词，或切回"全部"媒体库。</p>`;

@@ -7,6 +7,7 @@ import { icon, esc, fmtTime, fmtSize, epLabel, resolutionLabel, getJSON, postJSO
 import { createToast, createHud, copyText } from './ui.js';
 import { mediaUrl, posterUrl, previewUrl, subUrl } from './media.js';
 import { createClipPanel } from './clip.js';
+import { createTagPanel } from './tag.js';
 import { openMoveDialog } from './move.js';
 import { mountBookmarksBar } from './bookmarks-bar.js';
 import { seriesKeyOf, compareEpisodes } from './series-model.js';
@@ -93,6 +94,14 @@ const shareToken = new URLSearchParams(location.search).get('share') ?? '';
 const clipPanel = createClipPanel({
   getTime: () => uiPosition(),
   itemId: () => state.item?.id ?? '',
+  toast: (message) => toast(message),
+  ask: (opts) => askSheet(opts),
+});
+
+const tagPanel = createTagPanel({
+  getTime: () => uiPosition(),
+  itemId: () => state.item?.id ?? '',
+  seek: (time) => seekTo(time),
   toast: (message) => toast(message),
   ask: (opts) => askSheet(opts),
 });
@@ -219,6 +228,7 @@ async function boot() {
   state.item = data.item;
   if (shareToken) document.body.classList.add('is-share');
   clipPanel.resetMarks();
+  tagPanel.resetForItem();
   state.prev = data.prev;
   state.next = data.next;
   state.caps = data.transcode ?? null;
@@ -1067,7 +1077,12 @@ function bindGlobalEvents() {
       toast('剪辑里不能再剪，先打开原片');
       return;
     }
+    if (tagPanel.visible) tagPanel.close();
     clipPanel.toggle();
+  });
+  $('tagBtn').addEventListener('click', () => {
+    if (clipPanel.visible) clipPanel.toggle();
+    tagPanel.toggle();
   });
 
   video.addEventListener('play', () => {
@@ -1656,6 +1671,7 @@ const HELP_ROWS = [
   ['F', '全屏'],
   ['C', '开关字幕'],
   ['[ / ]', '标剪辑入点 / 出点'],
+  ['T', '在当前时间打标签'],
   ['Enter', '把标好的片段加入剪辑'],
   [', / .', '减速 / 加速'],
   ['0 – 9', '跳到 0% – 90%'],
@@ -2218,7 +2234,7 @@ function layoutControls() {
   const bar = /** @type {HTMLElement} */ ($('sideActions'));
   const row = /** @type {HTMLElement} */ ($('ctrlRow'));
   // 侧边栏从上到下：锁定、全屏、剪辑、画中画；回到底栏时恢复原顺序
-  const order = narrow ? ['lockBtn', 'fsBtn', 'clipBtn', 'pipBtn'] : ['clipBtn', 'pipBtn', 'fsBtn', 'lockBtn'];
+  const order = narrow ? ['lockBtn', 'fsBtn', 'clipBtn', 'tagBtn', 'pipBtn'] : ['clipBtn', 'tagBtn', 'pipBtn', 'fsBtn', 'lockBtn'];
   for (const id of order) {
     const btn = /** @type {HTMLElement} */ ($(id));
     const home = narrow ? bar : row;
@@ -2678,6 +2694,11 @@ function onKeyDown(ev) {
         void clipPanel.add();
       }
       break;
+    case 't':
+    case 'T':
+      ev.preventDefault();
+      tagPanel.mark();
+      break;
     case 'l':
     case 'L':
       nudge(10);
@@ -2739,6 +2760,7 @@ function onKeyDown(ev) {
     case 'Escape':
       if (!ends.hidden) hideEnds();
       else if (document.fullscreenElement) void document.exitFullscreen();
+      else if (tagPanel.visible) tagPanel.close();
       else if (!ccMenu.hidden || !speedMenu.hidden) closeMenus();
       else location.href = '/';
       break;

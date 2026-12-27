@@ -42,6 +42,7 @@ const ICONS = /** @type {Record<string, string>} */ ({
   subtitle: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M6.5 14.5h4M13 14.5h4.5"/>',
   quality: '<path d="M4 7h5M13 7h7M4 12h11M19 12h1M4 17h3M11 17h9"/><circle cx="11" cy="7" r="2"/><circle cx="17" cy="12" r="2"/><circle cx="9" cy="17" r="2"/>',
   scissors: '<circle cx="6.2" cy="6.6" r="2.6"/><circle cx="6.2" cy="17.4" r="2.6"/><path d="M8.4 8.2L19 18M19 6L8.4 15.8"/>',
+  tag: '<path d="M11.2 4H5.6A1.6 1.6 0 0 0 4 5.6v5.6l8.5 8.5a1.6 1.6 0 0 0 2.3 0l5.6-5.6a1.6 1.6 0 0 0 0-2.3z"/><circle cx="8.4" cy="8.4" r="1.4" fill="currentColor" stroke="none"/>',
   more: '<circle cx="5.5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.7" fill="currentColor" stroke="none"/>',
   pencil: '<path d="M4 20h4l10-10a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
   trash: '<path d="M4 7h16"/><path d="M9.5 7V5.2A1.2 1.2 0 0 1 10.7 4h2.6a1.2 1.2 0 0 1 1.2 1.2V7"/><path d="M6 7l1 12.2A1.8 1.8 0 0 0 8.8 21h6.4a1.8 1.8 0 0 0 1.8-1.8L18 7"/><path d="M10.5 11v6M13.5 11v6"/>',
